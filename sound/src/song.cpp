@@ -152,7 +152,17 @@ std::size_t add_element(Song& song, ElementType type)
     std::snprintf(text, sizeof(text), "%s %d", base, n);
     name = text;
   }
-  song.elements[song.element_count] = Element{.name = name, .type = type, .params = default_params(type)};
+  Params params = default_params(type);
+  if (const int seed = find_param(type, "seed"); seed >= 0)
+  {
+    const auto s = static_cast<std::size_t>(seed);
+    while (std::ranges::any_of(
+      song.all_elements(), [&](const Element& e) { return e.type == type and e.params[s] == params[s]; }))
+    {
+      params[s] += 1.0F;
+    }
+  }
+  song.elements[song.element_count] = Element{.name = name, .type = type, .params = params};
   return song.element_count++;
 }
 
@@ -178,6 +188,13 @@ void remove_element(Song& song, std::size_t element)
   {
     w.from = static_cast<std::uint8_t>(w.from - (w.from > element ? 1 : 0));
     w.to = static_cast<std::uint8_t>(w.to - (w.to > element ? 1 : 0));
+  }
+  const auto modulations = std::span{song.modulations}.first(song.modulation_count);
+  song.modulation_count -=
+    std::ranges::remove_if(modulations, [element](const Modulation& m) { return m.element == element; }).size();
+  for (Modulation& m : std::span{song.modulations}.first(song.modulation_count))
+  {
+    m.element = static_cast<std::uint8_t>(m.element - (m.element > element ? 1 : 0));
   }
   const auto elements = std::span{song.elements}.first(song.element_count);
   std::copy(
@@ -306,6 +323,110 @@ void remove_scene(Song& song, std::size_t scene)
   std::copy(song.scenes.begin() + at + 1, song.scenes.end(), song.scenes.begin() + at);
   song.parts.back().fill(Part{.clip = {.first = static_cast<std::uint32_t>(song.note_count)}});
   song.scenes[--song.scene_count] = Name{};
+  const auto rules = std::span{song.scene_rules}.first(song.scene_rule_count);
+  song.scene_rule_count -=
+    std::ranges::remove_if(rules, [scene](const SceneRule& r) { return r.scene == scene; }).size();
+  for (SceneRule& r : std::span{song.scene_rules}.first(song.scene_rule_count))
+  {
+    r.scene = static_cast<std::uint8_t>(r.scene - (r.scene > scene ? 1 : 0));
+  }
+}
+
+const Modulation* find_modulation(const Song& song, std::size_t element, std::size_t param)
+{
+  const auto all = song.all_modulations();
+  const auto it =
+    std::ranges::find_if(all, [&](const Modulation& m) { return m.element == element and m.param == param; });
+  return it == all.end() ? nullptr : &*it;
+}
+
+Status set_modulation(Song& song, const Modulation& modulation)
+{
+  if (modulation.element >= song.element_count or modulation.signal >= GameSignal::_kN)
+  {
+    return Status::error("no such element or signal");
+  }
+  const Element& e = song.elements[modulation.element];
+  const auto params = describe(e.type).params;
+  if (modulation.param >= params.size())
+  {
+    return Status::error("'%s' has no such parameter", e.name.c_str());
+  }
+  const ParamDesc& desc = params[modulation.param];
+  if (desc.fixed)
+  {
+    return Status::error("nothing can drive the '%s' of '%s'", desc.name, e.name.c_str());
+  }
+  // Written so that what is not a number is not in range either
+  const auto in_range = [&desc](float v) { return v >= desc.min and v <= desc.max; };
+  if (!in_range(modulation.from) or !in_range(modulation.to))
+  {
+    return Status::error(
+      "the '%s' of '%s' goes from %g to %g",
+      desc.name,
+      e.name.c_str(),
+      static_cast<double>(desc.min),
+      static_cast<double>(desc.max));
+  }
+  if (const Modulation* const old = find_modulation(song, modulation.element, modulation.param); old != nullptr)
+  {
+    song.modulations[static_cast<std::size_t>(old - song.modulations.data())] = modulation;
+    return {};
+  }
+  if (song.modulation_count == kMaxModulations)
+  {
+    return Status::error("signals can drive at most %zu parameters of a song", kMaxModulations);
+  }
+  song.modulations[song.modulation_count++] = modulation;
+  return {};
+}
+
+bool remove_modulation(Song& song, std::size_t element, std::size_t param)
+{
+  const Modulation* const m = find_modulation(song, element, param);
+  if (m == nullptr)
+  {
+    return false;
+  }
+  const auto all = std::span{song.modulations}.first(song.modulation_count);
+  const auto at = all.begin() + (m - song.modulations.data());
+  std::copy(at + 1, all.end(), at);
+  --song.modulation_count;
+  return true;
+}
+
+Status add_scene_rule(Song& song, const SceneRule& rule)
+{
+  if (rule.scene >= song.scene_count or rule.signal >= GameSignal::_kN)
+  {
+    return Status::error("no such scene or signal");
+  }
+  if (!(rule.from >= 0.0F and rule.from <= 1.0F and rule.to >= 0.0F and rule.to <= 1.0F))
+  {
+    return Status::error("a signal goes from 0 to 1");
+  }
+  if (song.scene_rule_count == kMaxSceneRules)
+  {
+    return Status::error("a song has at most %zu rules for its scenes", kMaxSceneRules);
+  }
+  song.scene_rules[song.scene_rule_count++] = rule;
+  return {};
+}
+
+void remove_scene_rule(Song& song, std::size_t rule)
+{
+  LVL_SOUND_ASSERT(rule < song.scene_rule_count, "no such rule");
+  const auto all = std::span{song.scene_rules}.first(song.scene_rule_count);
+  const auto at = all.begin() + static_cast<std::ptrdiff_t>(rule);
+  std::copy(at + 1, all.end(), at);
+  --song.scene_rule_count;
+}
+
+bool holds(const SceneRule& rule, float value, float margin)
+{
+  const bool above = value >= rule.from - margin;
+  const bool below = value <= rule.to + margin;
+  return rule.from <= rule.to ? above and below : above or below;
 }
 
 std::span<const Note> notes_of(const Song& song, std::size_t scene, std::size_t element)

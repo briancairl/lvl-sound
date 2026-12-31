@@ -22,6 +22,10 @@ enum class ElementType : std::uint8_t
 {
   kSequencer,
   kPianoRoll,
+  kRandomWalk,
+  kEuclidean,
+  kDrone,
+  kArpeggiator,
   kDrums,
   kOscillator,
   kSoundfont,
@@ -47,6 +51,9 @@ struct ParamDesc
   float init;
   /// Between the values worth choosing from; 1 is for whole numbers only
   float step;
+  /// Whether it is a choice, which going from one value to another would go through others of: no signal of the game's
+  /// may drive it
+  bool fixed = false;
 };
 
 inline constexpr std::size_t kMaxParams = 11;
@@ -118,6 +125,68 @@ enum : std::size_t
 {
   kTranspose,
   kVelocity
+};
+}
+namespace random_walk
+{
+enum : std::size_t
+{
+  kBeats,
+  kOctave,
+  kRange,
+  kLeap,
+  kChance,
+  kGate,
+  kVelocity,
+  kRepeat,
+  kSeed
+};
+}
+namespace euclidean
+{
+enum : std::size_t
+{
+  kRate,
+  kSteps,
+  kHits,
+  kTurn,
+  kOctave,
+  kDegree,
+  kGate,
+  kVelocity
+};
+}
+namespace drone
+{
+enum : std::size_t
+{
+  kBeats,
+  kOctave,
+  kVoices,
+  kSpread,
+  kDrift,
+  kVelocity,
+  kSeed
+};
+}
+namespace arpeggiator
+{
+enum : std::size_t
+{
+  kRate,
+  kOrder,
+  kOctaves,
+  kGate,
+  kVelocity,
+  kSeed
+};
+/// What <code>kOrder</code> may be
+enum Order
+{
+  kUp,
+  kDown,
+  kUpAndDown,
+  kRandom
 };
 }
 namespace drums

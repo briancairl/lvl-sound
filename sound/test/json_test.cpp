@@ -131,6 +131,59 @@ TEST_F(JsonTest, WorksWithSomeoneElsesJson)
   EXPECT_EQ(json::parse(text.begin(), text.end()), to_json<json>(back));
 }
 
+TEST_F(JsonTest, SignalsAndWhatTheyDoRoundTrip)
+{
+  fill();
+  EXPECT_EQ(to_json<json>(song)["version"], 1) << "as it always was, while there is nothing new in it";
+  EXPECT_FALSE(to_json<json>(song).contains("modulations"));
+  EXPECT_FALSE(to_json<json>(song).contains("scene_rules"));
+
+  const std::size_t walk = add_element(song, ElementType::kRandomWalk);
+  EXPECT_EQ(to_json<json>(song)["version"], 2);
+  ASSERT_TRUE(set_modulation(
+                song,
+                {.signal = GameSignal::kWind,
+                 .element = static_cast<std::uint8_t>(walk),
+                 .param = random_walk::kBeats,
+                 .from = 4.0F,
+                 .to = 0.7F})
+                .ok());
+  const std::size_t scene = song.scene_count;
+  ASSERT_TRUE(add_scene(song, "STORM").ok());
+  ASSERT_TRUE(
+    add_scene_rule(
+      song, {.signal = GameSignal::kSeason, .scene = static_cast<std::uint8_t>(scene), .from = 0.75F, .to = 0.25F})
+      .ok());
+  const json j = to_json<json>(song);
+  const Status s = from_json(j, back);
+  ASSERT_TRUE(s.ok()) << s.message();
+  EXPECT_EQ(to_json<json>(back), j);
+  ASSERT_EQ(back.modulation_count, 1U);
+  EXPECT_EQ(back.modulations[0], song.modulations[0]);
+  ASSERT_EQ(back.scene_rule_count, 1U);
+  EXPECT_EQ(back.scene_rules[0], song.scene_rules[0]);
+
+  const auto refused = [&](const char* list, const char* key, const json& value) {
+    json bad = j;
+    bad[list][0][key] = value;
+    const Status status = from_json(bad, back);
+    EXPECT_FALSE(status.ok()) << list << " " << key << " " << value;
+    EXPECT_EQ(back.element_count, 0U);
+  };
+  refused("modulations", "signal", "thunder");
+  refused("modulations", "element", "nobody");
+  refused("modulations", "param", "nothing");
+  refused("modulations", "param", "seed");
+  refused("modulations", "to", 9.0);
+  refused("modulations", "from", "much");
+  refused("scene_rules", "signal", 3);
+  refused("scene_rules", "scene", "nowhere");
+  refused("scene_rules", "to", 1.5);
+  json twice = j;
+  twice["modulations"].push_back(j["modulations"][0]);
+  EXPECT_FALSE(from_json(twice, back).ok());
+}
+
 TEST_F(JsonTest, SaysWhatIsWrong)
 {
   fill();
@@ -144,7 +197,7 @@ TEST_F(JsonTest, SaysWhatIsWrong)
     EXPECT_EQ(back.element_count, 0U);
   };
   expect("/format", "lvl-level", "format");
-  expect("/version", 2, "version 2");
+  expect("/version", kSongVersion + 1, "version 3");
   expect("/version", "1", "version");
   expect("/name", std::string(60, 'n'), "name");
   expect("/bpm", 0, "bpm");

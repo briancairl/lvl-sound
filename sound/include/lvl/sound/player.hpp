@@ -15,6 +15,7 @@
 #include <span>
 
 // LVL
+#include "lvl/sound/game_signal.hpp"
 #include "lvl/sound/memory.hpp"
 #include "lvl/sound/song.hpp"
 #include "lvl/sound/soundfont.hpp"
@@ -75,10 +76,17 @@ struct ElementState
   std::array<float, 2> filter = {};
   std::uint32_t noise = 1;
 
-  /// The notes a sampler is holding
+  /// The notes a sampler or arpeggiator is holding
   std::array<Onset, 32> held = {};
   std::size_t held_count = 0;
   Sampler sampler;
+  /// The step at which the arpeggiator's notes began
+  std::int64_t first_step = 0;
+  bool restart = true;
+  /// Where a random walk has got to, at which step of it, and by which seed
+  std::int64_t walked = -1;
+  int degree = 0;
+  float walk_seed = 0.0F;
   int bank = -1;
   int program = -1;
 
@@ -93,10 +101,21 @@ struct Player
   const Song* song = nullptr;
   double tick = 0.0;
   float bpm = 120.0F;
-  /// Where it is, and where it goes at the next bar
+  /// Where it is, and where it goes at the next bar unless a rule has it go somewhere else
   std::size_t scene = 0;
   std::size_t queued = 0;
-  /// How this variant differs from the song as written: semitones, and volume
+  /// Whether the song's rules for its scenes count. An editor playing one scene over and over has them not.
+  bool follow_rules = true;
+  /// The rule that held as the last bar began, or <code>kNoRule</code>
+  static constexpr std::size_t kNoRule = kMaxSceneRules;
+  std::size_t rule = kNoRule;
+  /// What the game last said, and how far each has got on its way there: a parameter that jumped would click
+  GameSignals said = default_game_signals();
+  GameSignals now = default_game_signals();
+  /// Whether nothing has been heard yet that a jump would be heard against
+  bool may_jump = true;
+  /// How this variant differs from the song as written: which it is, semitones, and volume
+  std::uint32_t variant = 0;
   float transpose = 0.0F;
   float level = 1.0F;
 
@@ -142,7 +161,13 @@ void skip(Player& player, std::size_t frames);
 /// Back to the first beat, with nothing sounding
 void rewind(Player& player);
 
-/// Changes scene at the next bar, or at once if at the start of one
+/// Tells it what is happening in the game. Parameters take a moment to follow, and scenes until the next bar.
+void set_signals(Player& player, const GameSignals& signals);
+
+/// The scene that it would play next if a bar began now
+[[nodiscard]] std::size_t next_scene(const Player& player);
+
+/// Changes scene at the next bar, or at once if at the start of one. A rule that holds comes before it.
 void queue_scene(Player& player, std::size_t scene);
 
 /// Goes back to the start of another way of playing the song: see <code>Song::variants</code>. The first is as written.

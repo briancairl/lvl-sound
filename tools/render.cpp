@@ -39,6 +39,7 @@ constexpr const char* kUsage =
   "  --soundfont=FILE  an .sf2 or .sf3 for soundfont elements and MIDI files\n"
   "  --seconds=N       how much to render of what does not end by itself (30)\n"
   "  --scene=NAME      the scene to play\n"
+  "  --signal=NAME:N   what the game says a signal is, from 0 to 1, for each that is not as it begins\n"
   "  --variant=N       which way of playing a one-shot (0)\n";
 
 struct Options
@@ -49,6 +50,7 @@ struct Options
   std::string_view scene;
   double seconds = 30.0;
   int variant = 0;
+  GameSignals signals = default_game_signals();
 };
 
 using Bytes = std::vector<std::byte>;
@@ -135,6 +137,16 @@ using Bytes = std::vector<std::byte>;
     if (value("--seconds=", number))
     {
       o.seconds = std::atof(number.data());
+    }
+    else if (value("--signal=", number))
+    {
+      const std::size_t colon = number.find(':');
+      const GameSignal signal = find_game_signal(number.substr(0, colon));
+      if (colon == std::string_view::npos or signal == GameSignal::_kN)
+      {
+        return false;
+      }
+      o.signals[static_cast<std::size_t>(signal)] = static_cast<float>(std::atof(number.data() + colon + 1));
     }
     else if (value("--variant=", number))
     {
@@ -280,6 +292,7 @@ template <typename P> double render_timed(P& player, std::vector<float>& sound)
     {
       return s;
     }
+    set_signals(player, o.signals);
     if (!o.scene.empty())
     {
       const std::size_t scene = find_scene(song, o.scene);

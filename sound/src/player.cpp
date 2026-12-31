@@ -27,6 +27,11 @@ constexpr float kSilence = 1e-4F;
 constexpr std::uint32_t kReverbPart = 4096;
 constexpr std::size_t kReverbLine = 8 * kReverbPart;
 constexpr int kSamplerVoices = 48;
+/// Seconds in which a parameter goes most of the way to where a signal has it
+constexpr float kGlide = 0.25F;
+/// How far outside its range a signal may be for a rule that holds to go on holding, so that one which hovers at the
+/// edge does not change the scene at every bar
+constexpr float kRuleMargin = 0.03F;
 
 /// Part of a block that is all in one scene
 struct Window
@@ -184,6 +189,7 @@ void silence(Player& player)
     s.filter = {};
     s.damping = {};
     s.held_count = 0;
+    s.restart = true;
     std::ranges::fill(s.lines[0], 0.0F);
     std::ranges::fill(s.lines[1], 0.0F);
     if (s.sampler.font != nullptr)
@@ -196,6 +202,55 @@ void silence(Player& player)
 [[nodiscard]] std::int64_t bar_ticks(const Song& song)
 {
   return std::int64_t{std::max(1, song.beats_per_bar)} * kTicksPerBeat;
+}
+
+/// Which rule holds, or <code>kNoRule</code>
+[[nodiscard]] std::size_t holding_rule(const Player& player)
+{
+  const auto rules = player.song->all_scene_rules();
+  for (std::size_t i = 0; player.follow_rules and i < rules.size(); ++i)
+  {
+    const float value = player.said[static_cast<std::size_t>(rules[i].signal)];
+    if (rules[i].scene < player.song->scene_count and holds(rules[i], value, i == player.rule ? kRuleMargin : 0.0F))
+    {
+      return i;
+    }
+  }
+  return Player::kNoRule;
+}
+
+/// The scene for a bar that begins
+[[nodiscard]] std::size_t begin_bar(Player& player)
+{
+  player.rule = holding_rule(player);
+  return player.rule == Player::kNoRule ? player.queued : player.song->scene_rules[player.rule].scene;
+}
+
+/// The parameters of an element, with what the signals now have them be
+[[nodiscard]] Params driven_params(const Player& player, std::size_t e)
+{
+  const Element& element = player.song->elements[e];
+  Params params = element.params;
+  for (const Modulation& m : player.song->all_modulations())
+  {
+    if (m.element == e)
+    {
+      const float value = player.now[static_cast<std::size_t>(m.signal)];
+      params[m.param] = clamp_param(element.type, m.param, m.from + (m.to - m.from) * value);
+    }
+  }
+  return params;
+}
+
+void glide(Player& player)
+{
+  static const float kStep = 1.0F - std::exp(-static_cast<float>(kBlockSize) * kDt / kGlide);
+  for (std::size_t i = 0; i < kGameSignalCount; ++i)
+  {
+    const float left = player.said[i] - player.now[i];
+    player.now[i] = player.may_jump or std::abs(left) < 1e-4F ? player.said[i] : player.now[i] + kStep * left;
+  }
+  player.may_jump = false;
 }
 
 /// The next so many ticks, cut where the scene changes. A one-shot has none past its length.
@@ -212,18 +267,17 @@ void silence(Player& player)
       span.windows[span.count++] = {scene, a, b};
     }
   };
-  double change = to;
-  if (player.queued != player.scene)
+  const auto bar = static_cast<double>(bar_ticks(song));
+  const double change = std::min(to, std::ceil(from / bar) * bar);
+  const std::size_t scene = change < to ? begin_bar(player) : player.scene;
+  if (scene == player.scene)
   {
-    const auto bar = static_cast<double>(bar_ticks(song));
-    change = std::min(to, std::ceil(from / bar) * bar);
+    add(scene, from, to);
+    return span;
   }
   add(player.scene, from, change);
-  if (change < to)
-  {
-    player.scene = player.queued;
-    add(player.scene, change, to);
-  }
+  player.scene = scene;
+  add(scene, change, to);
   return span;
 }
 
@@ -237,11 +291,21 @@ void add_note(Player& player, Signal& out, const Onset& note)
   out.notes[out.note_count++] = note;
 }
 
-/// Calls <code>fn(offset, window, step)</code> for each step of a pattern that begins in the block
-template <typename Fn> void each_step(const Span& span, float rate, float length, Fn fn)
+/// Ticks between steps of which there are so many to a beat
+[[nodiscard]] std::int64_t step_ticks(float rate)
 {
-  const auto period = static_cast<std::int64_t>(kTicksPerBeat / std::max(1.0F, std::round(rate)));
-  const auto steps = static_cast<std::int64_t>(std::max(1.0F, length));
+  return static_cast<std::int64_t>(kTicksPerBeat / std::max(1.0F, std::round(rate)));
+}
+
+[[nodiscard]] std::int64_t beat_ticks(float beats)
+{
+  return std::max<std::int64_t>(1, std::llround(beats * static_cast<float>(kTicksPerBeat)));
+}
+
+/// Calls <code>fn(offset, window, step)</code> for each step, of so many ticks, that begins in the block. Steps are
+/// counted from the start of the song.
+template <typename Fn> void each_step(const Span& span, std::int64_t period, Fn fn)
+{
   for (const Window& w : std::span{span.windows}.first(span.count))
   {
     for (auto k = static_cast<std::int64_t>(std::ceil(w.from / static_cast<double>(period)));; ++k)
@@ -252,7 +316,7 @@ template <typename Fn> void each_step(const Span& span, float rate, float length
         break;
       }
       const auto offset = static_cast<std::uint32_t>((tick - span.start) * span.samples_per_tick);
-      fn(std::min<std::uint32_t>(offset, kBlockSize - 1), w, static_cast<std::size_t>(k % steps));
+      fn(std::min<std::uint32_t>(offset, kBlockSize - 1), w, k);
     }
   }
 }
@@ -262,31 +326,136 @@ template <typename Fn> void each_step(const Span& span, float rate, float length
   return static_cast<std::uint8_t>(std::clamp(std::round(velocity), 0.0F, 127.0F));
 }
 
-void run_sequencer(Player& player, std::size_t e, const Span& span, Signal& out)
+/// The step of a pattern that the <code>k</code>-th of a song is
+[[nodiscard]] std::size_t looped(std::int64_t k, float length)
+{
+  return static_cast<std::size_t>(k % static_cast<std::int64_t>(std::max(1.0F, length)));
+}
+
+/// So many ticks in samples
+[[nodiscard]] std::uint32_t duration_of(double ticks, const Span& span)
+{
+  return static_cast<std::uint32_t>(std::clamp(ticks * span.samples_per_tick, 1.0, 4e9));
+}
+
+void run_sequencer(Player& player, std::size_t e, const Params& p, const Span& span, Signal& out)
 {
   const Song& song = *player.song;
-  const Params& p = song.elements[e].params;
   const double step = kTicksPerBeat / static_cast<double>(std::max(1.0F, p[sequencer::kRate]));
   const auto duration =
     static_cast<std::uint32_t>(step * static_cast<double>(p[sequencer::kGate]) * span.samples_per_tick);
   const std::uint8_t velocity = scaled_velocity(127.0F * p[sequencer::kVelocity]);
-  each_step(
-    span, p[sequencer::kRate], p[sequencer::kLength], [&](std::uint32_t offset, const Window& w, std::size_t at) {
-      const Part& part = song.parts[w.scene][e];
-      const std::uint8_t mask = part.pattern.steps[at];
-      if (part.muted or mask == 0 or velocity == 0)
-      {
-        return;
-      }
-      const int pitch = degree_to_pitch(std::countr_zero(mask), static_cast<int>(p[sequencer::kOctave]), song.key);
-      add_note(player, out, {offset, duration, static_cast<std::uint8_t>(std::clamp(pitch, 0, 127)), velocity});
-    });
+  each_step(span, step_ticks(p[sequencer::kRate]), [&](std::uint32_t offset, const Window& w, std::int64_t k) {
+    const Part& part = song.parts[w.scene][e];
+    const std::uint8_t mask = part.pattern.steps[looped(k, p[sequencer::kLength])];
+    if (part.muted or mask == 0 or velocity == 0)
+    {
+      return;
+    }
+    const int pitch = degree_to_pitch(std::countr_zero(mask), static_cast<int>(p[sequencer::kOctave]), song.key);
+    add_note(player, out, {offset, duration, static_cast<std::uint8_t>(std::clamp(pitch, 0, 127)), velocity});
+  });
 }
 
-void run_piano_roll(Player& player, std::size_t e, const Span& span, Signal& out)
+/// Chance for step <code>k</code> of an element that goes by a seed: the same each time the song is played, from
+/// wherever that is, and different for each variant of a one-shot
+[[nodiscard]] std::uint32_t chance(const Player& player, float seed, std::int64_t k, std::uint32_t use)
+{
+  const std::uint32_t mine = hash(player.song->seed, player.variant, static_cast<std::uint32_t>(seed));
+  return hash(mine, static_cast<std::uint32_t>(k), use);
+}
+
+[[nodiscard]] std::uint8_t to_pitch(int pitch) { return static_cast<std::uint8_t>(std::clamp(pitch, 0, 127)); }
+
+/// Goes up and down the scale by steps at random, between the root and so many above it
+void run_random_walk(Player& player, std::size_t e, const Params& p, const Span& span, Signal& out)
 {
   const Song& song = *player.song;
-  const Params& p = song.elements[e].params;
+  ElementState& s = player.states[e];
+  const std::int64_t period = beat_ticks(p[random_walk::kBeats]);
+  const auto range = static_cast<int>(p[random_walk::kRange]);
+  const auto leap = static_cast<std::uint32_t>(p[random_walk::kLeap]);
+  const auto repeat = static_cast<std::int64_t>(p[random_walk::kRepeat]);
+  const std::uint32_t duration =
+    duration_of(static_cast<double>(period) * static_cast<double>(p[random_walk::kGate]), span);
+  const std::uint8_t velocity = scaled_velocity(127.0F * p[random_walk::kVelocity]);
+  each_step(span, period, [&](std::uint32_t offset, const Window& w, std::int64_t k) {
+    const std::int64_t at = repeat > 0 ? k % repeat : k;
+    if (s.walked > at or s.walked < 0 or s.walk_seed != p[random_walk::kSeed])
+    {
+      s.walked = 0;
+      s.degree = 0;
+      s.walk_seed = p[random_walk::kSeed];
+    }
+    while (s.walked < at)
+    {
+      const std::uint32_t c = chance(player, p[random_walk::kSeed], ++s.walked, 0);
+      const int by = 1 + static_cast<int>((c >> 1) % leap);
+      s.degree += (c & 1U) != 0 ? by : -by;
+      // Turned back at either end
+      s.degree = s.degree < 0 ? -s.degree : s.degree;
+      s.degree = s.degree > range ? 2 * range - s.degree : s.degree;
+      s.degree = std::clamp(s.degree, 0, range);
+    }
+    if (
+      song.parts[w.scene][e].muted or velocity == 0 or
+      unit(chance(player, p[random_walk::kSeed], at, 1)) >= p[random_walk::kChance])
+    {
+      return;
+    }
+    const int pitch = degree_to_pitch(s.degree, static_cast<int>(p[random_walk::kOctave]), song.key);
+    add_note(player, out, {offset, duration, to_pitch(pitch), velocity});
+  });
+}
+
+/// So many hits over so many steps, as evenly as they go
+void run_euclidean(Player& player, std::size_t e, const Params& p, const Span& span, Signal& out)
+{
+  const Song& song = *player.song;
+  const std::int64_t period = step_ticks(p[euclidean::kRate]);
+  const auto steps = static_cast<std::int64_t>(p[euclidean::kSteps]);
+  const auto hits = std::min(steps, static_cast<std::int64_t>(p[euclidean::kHits]));
+  const auto turn = static_cast<std::int64_t>(p[euclidean::kTurn]);
+  const std::uint32_t duration =
+    duration_of(static_cast<double>(period) * static_cast<double>(p[euclidean::kGate]), span);
+  const std::uint8_t velocity = scaled_velocity(127.0F * p[euclidean::kVelocity]);
+  const int pitch =
+    degree_to_pitch(static_cast<int>(p[euclidean::kDegree]), static_cast<int>(p[euclidean::kOctave]), song.key);
+  each_step(span, period, [&](std::uint32_t offset, const Window& w, std::int64_t k) {
+    if (!song.parts[w.scene][e].muted and velocity > 0 and (k + turn) % steps * hits % steps < hits)
+    {
+      add_note(player, out, {offset, duration, to_pitch(pitch), velocity});
+    }
+  });
+}
+
+/// A chord held until the next, on the root or up to so many steps of the scale above it
+void run_drone(Player& player, std::size_t e, const Params& p, const Span& span, Signal& out)
+{
+  const Song& song = *player.song;
+  const std::int64_t period = beat_ticks(p[drone::kBeats]);
+  const std::uint32_t duration = duration_of(static_cast<double>(period), span);
+  const std::uint8_t velocity = scaled_velocity(127.0F * p[drone::kVelocity]);
+  const auto drift = static_cast<std::uint32_t>(p[drone::kDrift]);
+  each_step(span, period, [&](std::uint32_t offset, const Window& w, std::int64_t k) {
+    if (song.parts[w.scene][e].muted or velocity == 0)
+    {
+      return;
+    }
+    // It begins on the root, whatever the seed
+    const auto base = static_cast<int>(k == 0 ? 0 : chance(player, p[drone::kSeed], k, 0) % (drift + 1));
+    for (int voice = 0; voice < static_cast<int>(p[drone::kVoices]); ++voice)
+    {
+      const int degree = base + voice * static_cast<int>(p[drone::kSpread]);
+      const int pitch = degree_to_pitch(degree, static_cast<int>(p[drone::kOctave]), song.key);
+      add_note(player, out, {offset, duration, to_pitch(pitch), velocity});
+    }
+  });
+}
+
+void run_piano_roll(Player& player, std::size_t e, const Params& p, const Span& span, Signal& out)
+{
+  const Song& song = *player.song;
   const int transpose = static_cast<int>(p[piano_roll::kTranspose]);
   for (const Window& w : std::span{span.windows}.first(span.count))
   {
@@ -349,6 +518,105 @@ void run_piano_roll(Player& player, std::size_t e, const Span& span, Signal& out
     }
   }
   return wired;
+}
+
+/// Which of <code>count</code> notes the <code>k</code>-th step of an arpeggio plays
+[[nodiscard]] std::size_t arpeggio(int order, std::int64_t k, std::int64_t count, std::uint32_t c)
+{
+  switch (order)
+  {
+  case arpeggiator::kDown:
+    return static_cast<std::size_t>(count - 1 - k % count);
+  case arpeggiator::kUpAndDown: {
+    // Neither end is played twice
+    const std::int64_t round = std::max<std::int64_t>(1, 2 * count - 2);
+    const std::int64_t at = k % round;
+    return static_cast<std::size_t>(at < count ? at : round - at);
+  }
+  case arpeggiator::kRandom:
+    return c % static_cast<std::uint32_t>(count);
+  default:
+    return static_cast<std::size_t>(k % count);
+  }
+}
+
+/// Plays the notes wired to it one after another for as long as they are held, starting over with each new chord
+void run_arpeggiator(Player& player, std::size_t e, const Params& p, const Span& span, Signal& out)
+{
+  ElementState& s = player.states[e];
+  Signal in;
+  (void)gather_notes(player, e, in);
+  // What is held counts down to when it is let go, from the start of the block. A step that comes as it is let go may
+  // be rounded to a sample before.
+  constexpr std::uint32_t kSlack = 2;
+  const auto held = [&s] { return std::span{s.held}.first(s.held_count); };
+  const auto let_go = [&](std::uint32_t at) {
+    const auto gone = std::ranges::remove_if(held(), [at](const Onset& h) { return h.duration <= at + kSlack; });
+    s.held_count -= gone.size();
+    s.restart = s.restart or s.held_count == 0;
+  };
+  std::size_t next = 0;
+  const auto take = [&](std::uint32_t until) {
+    for (; next < in.note_count and in.notes[next].offset <= until; ++next)
+    {
+      const Onset& note = in.notes[next];
+      let_go(note.offset);
+      // One of each pitch, for as long as the longest of them
+      const auto same = std::ranges::find(held(), note.pitch, &Onset::pitch);
+      const std::uint32_t end = note.offset + std::min(note.duration, 4'000'000'000U);
+      if (same != held().end())
+      {
+        same->duration = std::max(same->duration, end);
+      }
+      else if (s.held_count < s.held.size())
+      {
+        const auto at = std::ranges::upper_bound(held(), note.pitch, {}, &Onset::pitch) - held().begin();
+        ++s.held_count;
+        std::shift_right(held().begin() + at, held().end(), 1);
+        held()[static_cast<std::size_t>(at)] = {.duration = end, .pitch = note.pitch, .velocity = note.velocity};
+      }
+      else
+      {
+        ++player.dropped;
+      }
+    }
+    let_go(until);
+  };
+
+  const std::int64_t period = step_ticks(p[arpeggiator::kRate]);
+  const std::uint32_t duration =
+    duration_of(static_cast<double>(period) * static_cast<double>(p[arpeggiator::kGate]), span);
+  const auto octaves = static_cast<std::int64_t>(p[arpeggiator::kOctaves]);
+  each_step(span, period, [&](std::uint32_t offset, const Window& w, std::int64_t k) {
+    take(offset);
+    if (s.held_count == 0)
+    {
+      return;
+    }
+    if (s.restart or k < s.first_step)
+    {
+      s.first_step = k;
+      s.restart = false;
+    }
+    const auto count = static_cast<std::int64_t>(s.held_count);
+    const std::size_t at = arpeggio(
+      static_cast<int>(p[arpeggiator::kOrder]),
+      k - s.first_step,
+      count * octaves,
+      chance(player, p[arpeggiator::kSeed], k, 0));
+    const Onset& note = s.held[at % s.held_count];
+    const int pitch = note.pitch + 12 * static_cast<int>(at / s.held_count);
+    const std::uint8_t velocity = scaled_velocity(static_cast<float>(note.velocity) * p[arpeggiator::kVelocity]);
+    if (!player.song->parts[w.scene][e].muted and velocity > 0 and pitch <= 127)
+    {
+      add_note(player, out, {offset, duration, to_pitch(pitch), velocity});
+    }
+  });
+  take(kBlockSize - 1);
+  for (Onset& h : held())
+  {
+    h.duration = h.duration > kBlockSize ? h.duration - static_cast<std::uint32_t>(kBlockSize) : 0;
+  }
 }
 
 void gather_sound(const Player& player, std::size_t e, Signal& out)
@@ -431,10 +699,9 @@ void hold_drone(const Song& song, ElementState& s)
   v.remaining = 2 * kBlockSize;
 }
 
-void run_oscillator(Player& player, std::size_t e, const Span& span, Signal& out)
+void run_oscillator(Player& player, std::size_t e, const Params& p, const Span& span, Signal& out)
 {
   const Song& song = *player.song;
-  const Params& p = song.elements[e].params;
   ElementState& s = player.states[e];
   Signal in;
   if (!gather_notes(player, e, in) and span.count > 0)
@@ -507,9 +774,8 @@ void run_oscillator(Player& player, std::size_t e, const Span& span, Signal& out
   }
 }
 
-void run_soundfont(Player& player, std::size_t e, Signal& out)
+void run_soundfont(Player& player, std::size_t e, const Params& p, Signal& out)
 {
-  const Params& p = player.song->elements[e].params;
   ElementState& s = player.states[e];
   if (s.sampler.font == nullptr)
   {
@@ -577,19 +843,18 @@ void run_soundfont(Player& player, std::size_t e, Signal& out)
 }
 
 /// Voice i is row i, and only its age and phase are used
-void run_drums(Player& player, std::size_t e, const Span& span, Signal& out)
+void run_drums(Player& player, std::size_t e, const Params& p, const Span& span, Signal& out)
 {
   const Song& song = *player.song;
-  const Params& p = song.elements[e].params;
   ElementState& s = player.states[e];
   const float tone = p[drums::kTone] * std::exp2(player.transpose / 12.0F);
   const float decay = p[drums::kDecay];
   const float root = pitch_to_hz(static_cast<float>(degree_to_pitch(0, 4, song.key)));
 
   std::array<std::uint8_t, kBlockSize> hits = {};
-  each_step(span, p[drums::kRate], p[drums::kLength], [&](std::uint32_t offset, const Window& w, std::size_t step) {
+  each_step(span, step_ticks(p[drums::kRate]), [&](std::uint32_t offset, const Window& w, std::int64_t k) {
     const Part& part = song.parts[w.scene][e];
-    hits[offset] = part.muted ? std::uint8_t{0} : part.pattern.steps[step];
+    hits[offset] = part.muted ? std::uint8_t{0} : part.pattern.steps[looped(k, p[drums::kLength])];
   });
   constexpr std::size_t kRows = 4;
   for (std::size_t i = 0; i < kBlockSize; ++i)
@@ -644,9 +909,8 @@ void run_drums(Player& player, std::size_t e, const Span& span, Signal& out)
   }
 }
 
-void run_delay(Player& player, std::size_t e, Signal& out)
+void run_delay(Player& player, std::size_t e, const Params& p, Signal& out)
 {
-  const Params& p = player.song->elements[e].params;
   ElementState& s = player.states[e];
   const auto size = static_cast<std::uint32_t>(s.lines[0].size());
   const float seconds = p[delay::kBeats] * 60.0F / std::max(1.0F, player.bpm);
@@ -666,13 +930,12 @@ void run_delay(Player& player, std::size_t e, Signal& out)
 }
 
 /// Four combs side by side into two all-passes in a row, as Schroeder's. The right ear's are a little longer.
-void run_reverb(Player& player, std::size_t e, Signal& out)
+void run_reverb(Player& player, std::size_t e, const Params& p, Signal& out)
 {
   constexpr std::array<std::uint32_t, 4> kCombs{1687, 1601, 2053, 2251};
   constexpr std::array<std::uint32_t, 2> kAllPasses{347, 113};
   constexpr std::uint32_t kSpread = 23;
 
-  const Params& p = player.song->elements[e].params;
   ElementState& s = player.states[e];
   const float feedback = 0.72F + 0.24F * p[reverb::kSize];
   const float damping = 0.7F * p[reverb::kDamping];
@@ -707,9 +970,8 @@ void run_reverb(Player& player, std::size_t e, Signal& out)
   }
 }
 
-void run_speaker(Player& player, std::size_t e, Signal& out)
+void run_speaker(const Params& p, Signal& out)
 {
-  const Params& p = player.song->elements[e].params;
   const Gains gains = panned(1.4F * p[speaker::kGain], p[speaker::kPan]);
   for (std::size_t i = 0; i < kBlockSize; ++i)
   {
@@ -725,40 +987,54 @@ void render_block(Player& player)
   const double ticks = static_cast<double>(kBlockSize) / per_tick;
   Span span = next_span(player, ticks);
   span.samples_per_tick = per_tick;
+  glide(player);
   player.block = {};
   float peak = 0.0F;
   for (const std::uint8_t e : std::span{player.order}.first(song.element_count))
   {
     Signal& out = player.signals[e];
     out = Signal{};
+    const Params p = driven_params(player, e);
     switch (song.elements[e].type)
     {
     case ElementType::kSequencer:
-      run_sequencer(player, e, span, out);
+      run_sequencer(player, e, p, span, out);
       break;
     case ElementType::kPianoRoll:
-      run_piano_roll(player, e, span, out);
+      run_piano_roll(player, e, p, span, out);
+      break;
+    case ElementType::kRandomWalk:
+      run_random_walk(player, e, p, span, out);
+      break;
+    case ElementType::kEuclidean:
+      run_euclidean(player, e, p, span, out);
+      break;
+    case ElementType::kDrone:
+      run_drone(player, e, p, span, out);
+      break;
+    case ElementType::kArpeggiator:
+      run_arpeggiator(player, e, p, span, out);
       break;
     case ElementType::kDrums:
-      run_drums(player, e, span, out);
+      run_drums(player, e, p, span, out);
       break;
     case ElementType::kOscillator:
-      run_oscillator(player, e, span, out);
+      run_oscillator(player, e, p, span, out);
       break;
     case ElementType::kSoundfont:
-      run_soundfont(player, e, out);
+      run_soundfont(player, e, p, out);
       break;
     case ElementType::kDelay:
       gather_sound(player, e, out);
-      run_delay(player, e, out);
+      run_delay(player, e, p, out);
       break;
     case ElementType::kReverb:
       gather_sound(player, e, out);
-      run_reverb(player, e, out);
+      run_reverb(player, e, p, out);
       break;
     case ElementType::kSpeaker:
       gather_sound(player, e, out);
-      run_speaker(player, e, out);
+      run_speaker(p, out);
       break;
     case ElementType::_kN:
       break;
@@ -882,8 +1158,9 @@ void skip(Player& player, std::size_t frames)
   const auto bar = static_cast<double>(bar_ticks(*player.song));
   if (std::ceil(from / bar) * bar < player.tick)
   {
-    player.scene = player.queued;
+    player.scene = begin_bar(player);
   }
+  player.may_jump = true;
 }
 
 void rewind(Player& player)
@@ -892,10 +1169,23 @@ void rewind(Player& player)
   player.tick = 0.0;
   player.taken = kBlockSize;
   player.silence = 0;
+  player.may_jump = true;
   for (ElementState& s : player.states)
   {
     s.write = 0;
   }
+}
+
+void set_signals(Player& player, const GameSignals& signals)
+{
+  // Written so that what is not a number is 0
+  std::ranges::transform(signals, player.said.begin(), [](float v) { return v > 0.0F ? std::min(v, 1.0F) : 0.0F; });
+}
+
+std::size_t next_scene(const Player& player)
+{
+  const std::size_t rule = holding_rule(player);
+  return rule == Player::kNoRule ? player.queued : player.song->scene_rules[rule].scene;
 }
 
 void queue_scene(Player& player, std::size_t scene)
@@ -909,6 +1199,7 @@ void set_variant(Player& player, int variant)
   const Song& song = *player.song;
   rewind(player);
   const auto v = static_cast<std::uint32_t>(variant);
+  player.variant = v;
   player.transpose = variant == 0 ? 0.0F : song.vary_pitch * (2.0F * unit(hash(song.seed, v, 0)) - 1.0F);
   player.level = variant == 0 ? 1.0F : 1.0F - song.vary_level * unit(hash(song.seed, v, 1));
   for (std::size_t e = 0; e < player.states.size(); ++e)

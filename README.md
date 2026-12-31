@@ -5,6 +5,10 @@ Songs, sound effects, MIDI files and soundfonts, synthesized as they play. A C++
 
 - **Songs** are elements wired together: sequencers, piano rolls and drums into oscillators and soundfont instruments,
   through delays and reverbs, to a speaker. Each has up to eight scenes, which change on the bar.
+- **Music that writes itself**: random walks, Euclidean rhythms and drones give notes of their own, and an arpeggiator
+  takes a chord apart. They go by a seed, so a song is the same each time.
+- **Music that follows a game**, which says how things are with it: daylight, rain, wind, cold, season, speed, danger. A
+  song may have any of them drive a parameter, or choose the scene.
 - **Sound effects** are songs that end. They render to samples ahead of time, in as many variants as wanted.
 - **MIDI files** play as they are, or are made into songs to edit.
 - **Soundfonts** are SF2 and SF3, by [TinySoundFont](https://github.com/schellingb/TinySoundFont).
@@ -30,6 +34,7 @@ status = lvl::sound::from_json(json, song);
 
 lvl::sound::Player player;
 status = lvl::sound::open(player, song, &soundfont, arena);
+lvl::sound::set_signals(player, signals);  // what is happening in the game, whenever that changes
 lvl::sound::render(player, samples);  // adds to interleaved stereo floats, at 44.1 kHz
 ```
 
