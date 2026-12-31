@@ -11,3 +11,46 @@ Songs, sound effects, MIDI files and soundfonts, synthesized as they play. A C++
 
 It makes samples and nothing else: opening a sound device is up to whoever uses it, and so are the memory and the JSON
 library.
+
+## Use
+
+```starlark
+bazel_dep(name = "lvl_sound")
+git_override(
+    module_name = "lvl_sound",
+    commit = "...",
+    remote = "https://github.com/briancairl/lvl-sound.git",
+)
+```
+
+```cpp
+lvl::sound::Song song;
+status = lvl::sound::create(song, arena, /*note_capacity=*/4096);
+status = lvl::sound::from_json(json, song);
+
+lvl::sound::Player player;
+status = lvl::sound::open(player, song, &soundfont, arena);
+lvl::sound::render(player, samples);  // adds to interleaved stereo floats, at 44.1 kHz
+```
+
+## Try
+
+```bash
+bazel run -c opt //tools:render -- --soundfont=$PWD/font.sf2 $PWD/song.mid $PWD/song.wav
+```
+
+It renders a song or a MIDI file, and says how much of a processor that took. With a `.json` to write to instead, it
+makes a song of the MIDI file.
+
+## Cost
+
+Rendering 30 s with `//tools:render` on one core of an i7-12700K:
+
+| | native | WebAssembly (Node 20) |
+|---|---|---|
+| 3 oscillators, delay, reverb | 0.4% | 0.7% |
+| 8 oscillators in 4-note chords, delay, reverb | 1.9% | 3.1% |
+| 8 soundfont instruments in 4-note chords, delay, reverb | 0.7% | 2.1% |
+| MIDI file, 16 channels in 4-note chords | 1.0% | 3.5% |
+
+The soundfont was the tests' own, of a single short sine. A real one has several samples to a note, and costs more.

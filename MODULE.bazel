@@ -1,0 +1,31 @@
+"""lvl-sound -- songs, MIDI and soundfonts, synthesized for lvl and the games made with it."""
+
+module(name = "lvl_sound", version = "0.1.0")
+
+bazel_dep(name = "platforms", version = "1.0.0")
+bazel_dep(name = "rules_cc", version = "0.2.17")
+
+# Only this repository's own tests and tools: the library reads and writes whichever nlohmann type its
+# user has, so that lvl and the game keep their JSON in their own arenas.
+bazel_dep(name = "nlohmann_json", version = "3.12.0.bcr.2", dev_dependency = True)
+bazel_dep(name = "googletest", version = "1.17.0.bcr.2", dev_dependency = True)
+bazel_dep(name = "emsdk", version = "6.0.9", dev_dependency = True)
+
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "tiny_sound_font",
+    build_file = "//third_party:tiny_sound_font.BUILD",
+    sha256 = "50a8155445e1e06e1b26f8cc5280e914fe0f17b9d9ff87f39e7f18d0d5ff8ff4",
+    strip_prefix = "TinySoundFont-a3621a19c6504885cd9583e6e26c35bc954fc8ec",
+    url = "https://github.com/schellingb/TinySoundFont/archive/a3621a19c6504885cd9583e6e26c35bc954fc8ec.tar.gz",
+)
+
+# stb_vorbis, for the compressed samples of an SF3. The same version as lvl's and gft's.
+http_archive(
+    name = "stb",
+    build_file = "//third_party:stb.BUILD",
+    sha256 = "a39b0f2d96d9b64171ac1fd73295b7c5866f904e653b379da886d050a6900db9",
+    strip_prefix = "stb-f1c79c02822848a9bed4315b12c8c8f3761e1296",
+    url = "https://github.com/nothings/stb/archive/f1c79c02822848a9bed4315b12c8c8f3761e1296.tar.gz",
+)
