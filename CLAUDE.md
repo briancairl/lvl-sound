@@ -22,6 +22,7 @@ It depends on neither lvl nor a game, nor on a windowing, UI or audio device lib
 | header | what |
 |---|---|
 | `element.hpp` | the element types, one table of ports, parameters and pattern sizes that files and editors work from |
+| `game_signal.hpp` | what a game says about itself, each from 0 to 1. What each means is written there: a game has to keep to it |
 | `song.hpp` | `Song`, and every change that can be made to one. Clips span one packed note table, in the order of scenes and elements |
 | `player.hpp` | renders a `Song`, 64 samples at a time |
 | `midi.hpp`, `midi_player.hpp` | reads MIDI files, makes songs of them, and plays them as they are |
@@ -33,6 +34,15 @@ It depends on neither lvl nor a game, nor on a windowing, UI or audio device lib
 - **Adding an element type**: a row in `element.cpp`'s table, its parameter indices in `element.hpp`, a `run_` function and
   a case in `player.cpp`. The JSON follows from the table. Append parameters: their order is that of the enums.
 - **A one-shot has to be rendered alike each time**, so randomness comes from the song's seed and the variant.
+- **What writes notes has to write the same ones from wherever it is played**: a game skips through what cannot be heard.
+  So a note follows from the seed and which step it is, and not from what was played before. An arpeggio starts over with
+  each chord, and so cannot begin in the middle of one.
+- `render` works with the parameters as the signals have them (`driven_params`), and never with an element's own. One that
+  is a choice, or that memory was laid out for, is `fixed`: nothing drives it.
+- Rules for scenes are looked at once, as a bar begins, while parameters glide. The rule that holds goes on holding a
+  little way outside its range.
+- A song's file has the least `version` that can read it (`version_of`), so that one with nothing new in it stays as it
+  is. What an older reader would not play as it is meant has to raise it.
 - Parameters, patterns and notes may be changed between two calls of `render`. Elements, wires and the length of delays
   may not: open another player.
 - A soundfont shares its samples with its samplers by a count that is not atomic: open and close them on one thread, or
@@ -40,7 +50,7 @@ It depends on neither lvl nor a game, nor on a windowing, UI or audio device lib
 - stb_vorbis is compiled in under other names (`soundfont.cpp`), since lvl's and gft's own copies are linked beside it.
 - TinySoundFont trusts what is in a file, so `check` looks through its tables first. It also misses the padding of odd
   chunks, which `FileStream` sees to. Its author does not take contributions made with AI: do not send any there.
-- `Song` is 24 KiB. WebAssembly's stack is 64 KiB unless told otherwise.
+- `Song` is 25 KiB. WebAssembly's stack is 64 KiB unless told otherwise.
 
 ## Build
 

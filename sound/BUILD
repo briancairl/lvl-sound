@@ -41,6 +41,7 @@ cc_library(
         ],
     )
     for name in [
+        "dynamics",
         "json",
         "memory",
         "midi",

@@ -23,7 +23,21 @@ namespace lvl::sound
 {
 
 inline constexpr const char* kSongFormat = "lvl-song";
-inline constexpr int kSongVersion = 1;
+/// The first had no signals of the game's, and nothing that writes notes by itself
+inline constexpr int kSongVersion = 2;
+
+/// The least that a reader has to know of to play a song as it is: a file says no more, so that one which has nothing
+/// new in it is as it always was
+[[nodiscard]] inline int version_of(const Song& song)
+{
+  bool is_new = song.modulation_count > 0 or song.scene_rule_count > 0;
+  for (const Element& e : song.all_elements())
+  {
+    is_new = is_new or e.type == ElementType::kRandomWalk or e.type == ElementType::kEuclidean or
+      e.type == ElementType::kDrone or e.type == ElementType::kArpeggiator;
+  }
+  return is_new ? 2 : 1;
+}
 
 namespace json_detail
 {
@@ -354,6 +368,90 @@ template <typename J> void read_scene(Reader<J>& r, const J& j, Song& song, std:
   }
 }
 
+template <typename J> [[nodiscard]] GameSignal read_signal(Reader<J>& r, const J& j)
+{
+  Name name;
+  r.name(j, "signal", name);
+  const GameSignal signal = find_game_signal(name.view());
+  if (signal == GameSignal::_kN)
+  {
+    r.fail("there is no signal '%s'", name.c_str());
+  }
+  return signal;
+}
+
+/// How far a range goes, both ends of which there have to be
+template <typename J> void read_range(Reader<J>& r, const J& j, double min, double max, float& from, float& to)
+{
+  r.need(j, "from");
+  r.need(j, "to");
+  r.number(j, "from", min, max, from);
+  r.number(j, "to", min, max, to);
+}
+
+template <typename J> void read_modulation(Reader<J>& r, const J& j, Song& song)
+{
+  if (!r.is_object(j, "modulations"))
+  {
+    return;
+  }
+  Modulation m;
+  Name element;
+  Name param;
+  m.signal = read_signal(r, j);
+  r.name(j, "element", element);
+  r.name(j, "param", param);
+  if (!r.status.ok())
+  {
+    return;
+  }
+  const std::size_t e = find_element(song, element.view());
+  const int p = e == kNoElement ? -1 : find_param(song.elements[e].type, param.view());
+  if (p < 0)
+  {
+    r.fail("a signal drives the '%s' of '%s', which there is not", param.c_str(), element.c_str());
+    return;
+  }
+  m.element = static_cast<std::uint8_t>(e);
+  m.param = static_cast<std::uint8_t>(p);
+  if (find_modulation(song, e, m.param) != nullptr)
+  {
+    r.fail("two signals drive the '%s' of '%s'", param.c_str(), element.c_str());
+    return;
+  }
+  const ParamDesc& desc = describe(song.elements[e].type).params[m.param];
+  read_range(r, j, desc.min, desc.max, m.from, m.to);
+  if (r.status.ok())
+  {
+    r.status = set_modulation(song, m);
+  }
+}
+
+template <typename J> void read_scene_rule(Reader<J>& r, const J& j, Song& song)
+{
+  if (!r.is_object(j, "scene_rules"))
+  {
+    return;
+  }
+  SceneRule rule;
+  Name scene;
+  rule.signal = read_signal(r, j);
+  r.name(j, "scene", scene);
+  read_range(r, j, 0.0, 1.0, rule.from, rule.to);
+  if (!r.status.ok())
+  {
+    return;
+  }
+  const std::size_t s = find_scene(song, scene.view());
+  if (s == song.scene_count)
+  {
+    r.fail("a rule is for the scene '%s', which there is not", scene.c_str());
+    return;
+  }
+  rule.scene = static_cast<std::uint8_t>(s);
+  r.status = add_scene_rule(song, rule);
+}
+
 template <typename J> void read(Reader<J>& r, const J& j, Song& song)
 {
   Name format;
@@ -427,6 +525,20 @@ template <typename J> void read(Reader<J>& r, const J& j, Song& song)
       read_scene(r, (*scenes)[i], song, i);
     }
   }
+  if (const J* const modulations = r.array(j, "modulations"); modulations != nullptr)
+  {
+    for (std::size_t i = 0; i < modulations->size() and r.status.ok(); ++i)
+    {
+      read_modulation(r, (*modulations)[i], song);
+    }
+  }
+  if (const J* const rules = r.array(j, "scene_rules"); rules != nullptr)
+  {
+    for (std::size_t i = 0; i < rules->size() and r.status.ok(); ++i)
+    {
+      read_scene_rule(r, (*rules)[i], song);
+    }
+  }
 }
 
 template <typename J> [[nodiscard]] J write_part(const Song& song, std::size_t scene, std::size_t element)
@@ -498,7 +610,7 @@ template <typename J> [[nodiscard]] J to_json(const Song& song)
   using json_detail::text;
   J j = J::object();
   j["format"] = kSongFormat;
-  j["version"] = kSongVersion;
+  j["version"] = version_of(song);
   j["name"] = text<J>(song.name.view());
   j["bpm"] = shortest(song.bpm);
   j["beats_per_bar"] = song.beats_per_bar;
@@ -562,6 +674,36 @@ template <typename J> [[nodiscard]] J to_json(const Song& song)
     scenes.push_back(std::move(scene));
   }
   j["scenes"] = std::move(scenes);
+  if (song.modulation_count > 0)
+  {
+    J modulations = J::array();
+    for (const Modulation& m : song.all_modulations())
+    {
+      const Element& e = song.elements[m.element];
+      J modulation = J::object();
+      modulation["signal"] = describe(m.signal).name;
+      modulation["element"] = text<J>(e.name.view());
+      modulation["param"] = describe(e.type).params[m.param].name;
+      modulation["from"] = shortest(m.from);
+      modulation["to"] = shortest(m.to);
+      modulations.push_back(std::move(modulation));
+    }
+    j["modulations"] = std::move(modulations);
+  }
+  if (song.scene_rule_count > 0)
+  {
+    J rules = J::array();
+    for (const SceneRule& r : song.all_scene_rules())
+    {
+      J rule = J::object();
+      rule["signal"] = describe(r.signal).name;
+      rule["from"] = shortest(r.from);
+      rule["to"] = shortest(r.to);
+      rule["scene"] = text<J>(song.scenes[r.scene].view());
+      rules.push_back(std::move(rule));
+    }
+    j["scene_rules"] = std::move(rules);
+  }
   return j;
 }
 
