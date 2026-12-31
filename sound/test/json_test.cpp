@@ -1,0 +1,187 @@
+/**
+ * @copyright 2026-present Brian Cairl
+ *
+ * @file json_test.cpp
+ */
+
+// C++ Standard Library
+#include <array>
+#include <map>
+#include <string>
+#include <vector>
+
+// GTest
+#include <gtest/gtest.h>
+
+// nlohmann
+#include <nlohmann/json.hpp>
+
+// LVL
+#include "fixtures.hpp"
+#include "lvl/sound/json.hpp"
+
+using namespace lvl::sound;
+using namespace lvl::sound::test;
+using nlohmann::json;
+
+namespace
+{
+/// As lvl and the game have theirs: strings and all from an allocator of their own
+std::size_t Allocated = 0;
+template <typename T> struct Counting
+{
+  using value_type = T;
+  Counting() = default;
+  template <typename U> Counting(const Counting<U>&) {}
+  T* allocate(std::size_t n)
+  {
+    Allocated += n * sizeof(T);
+    return std::allocator<T>{}.allocate(n);
+  }
+  void deallocate(T* p, std::size_t n) { std::allocator<T>{}.deallocate(p, n); }
+  friend bool operator==(const Counting&, const Counting&) { return true; }
+};
+using CountingString = std::basic_string<char, std::char_traits<char>, Counting<char>>;
+using CountingJson =
+  nlohmann::basic_json<std::map, std::vector, CountingString, bool, std::int64_t, std::uint64_t, double, Counting>;
+
+struct JsonTest : testing::Test
+{
+  void SetUp() override
+  {
+    ASSERT_TRUE(create(song, memory.arena, 32).ok());
+    ASSERT_TRUE(create(back, memory.arena, 32).ok());
+  }
+
+  void fill()
+  {
+    song.name = "Test tones";
+    song.bpm = 97.3F;
+    song.beats_per_bar = 3;
+    song.key = {10, Scale::kDorian};
+    song.seed = 4000000000U;
+    song.one_shot = true;
+    song.length = 960;
+    song.variants = 3;
+    song.vary_pitch = 0.7F;
+    song.vary_level = 0.1F;
+    const std::size_t drums = add_element(song, ElementType::kDrums);
+    const std::size_t z = add_element(song, ElementType::kPianoRoll);
+    const std::size_t a = add_element(song, ElementType::kPianoRoll);
+    const std::size_t osc = add_element(song, ElementType::kOscillator);
+    const std::size_t out = add_element(song, ElementType::kSpeaker);
+    // In a JSON object, which is sorted, the other way round from the song
+    song.elements[z].name = "z";
+    song.elements[a].name = "a \"quoted\"";
+    song.elements[osc].params[oscillator::kCutoff] = 0.35F;
+    song.elements[osc].x = -1.5F;
+    ASSERT_TRUE(connect(song, z, osc).ok());
+    ASSERT_TRUE(connect(song, a, osc).ok());
+    ASSERT_TRUE(connect(song, osc, out).ok());
+    ASSERT_TRUE(connect(song, drums, out).ok());
+    set_step(song.parts[0][drums].pattern, ElementType::kDrums, 0, 0, true);
+    set_step(song.parts[0][drums].pattern, ElementType::kDrums, 20, 3, true);
+    ASSERT_TRUE(set_notes(song, 0, z, std::array{Note{.start = 1}, Note{.start = 2, .pitch = 3}}, 961).ok());
+    ASSERT_TRUE(set_notes(song, 0, a, std::array{Note{.start = 5, .velocity = 1}}, 480).ok());
+    ASSERT_TRUE(add_scene(song, "OTHER").ok());
+    ASSERT_TRUE(set_notes(song, 1, a, std::array{Note{.start = 6}}, 480).ok());
+    song.parts[1][osc].muted = true;
+  }
+
+  Memory memory;
+  Song song;
+  Song back;
+};
+}  // namespace
+
+TEST_F(JsonTest, RoundTrips)
+{
+  fill();
+  std::string text;
+  print(to_json<json>(song), text);
+  const Status s = from_json(json::parse(text), back);
+  ASSERT_TRUE(s.ok()) << s.message();
+  std::string again;
+  print(to_json<json>(back), again);
+  EXPECT_EQ(text, again);
+  EXPECT_EQ(back.bpm, song.bpm);
+  EXPECT_EQ(back.seed, song.seed);
+  EXPECT_EQ(back.key, song.key);
+  EXPECT_EQ(back.elements[3].params, song.elements[3].params);
+  EXPECT_EQ(back.elements[3].x, -1.5F);
+  EXPECT_EQ(back.parts[0][0].pattern, song.parts[0][0].pattern);
+  ASSERT_EQ(notes_of(back, 0, 1).size(), 2U);
+  EXPECT_EQ(notes_of(back, 0, 1)[1], notes_of(song, 0, 1)[1]);
+  EXPECT_EQ(notes_of(back, 1, 2)[0].start, 6);
+  EXPECT_TRUE(back.parts[1][3].muted);
+  EXPECT_NE(text.find("97.3,"), std::string::npos) << text;
+  EXPECT_NE(text.find("\"x..................."), std::string::npos) << text;
+  EXPECT_NE(text.find("[2, 480, 3, 100]") == std::string::npos ? text.find("[2,480,3,100]") : 0, std::string::npos);
+}
+
+TEST_F(JsonTest, WorksWithSomeoneElsesJson)
+{
+  fill();
+  Allocated = 0;
+  const auto j = to_json<CountingJson>(song);
+  EXPECT_GT(Allocated, 0U);
+  CountingString text;
+  print(j, text);
+  ASSERT_TRUE(from_json(j, back).ok());
+  EXPECT_EQ(json::parse(text.begin(), text.end()), to_json<json>(back));
+}
+
+TEST_F(JsonTest, SaysWhatIsWrong)
+{
+  fill();
+  const json good = to_json<json>(song);
+  const auto expect = [&](const char* pointer, const json& value, const char* why) {
+    json bad = good;
+    bad[json::json_pointer{pointer}] = value;
+    const Status s = from_json(bad, back);
+    EXPECT_FALSE(s.ok()) << pointer;
+    EXPECT_NE(std::string{s.message()}.find(why), std::string::npos) << s.message();
+    EXPECT_EQ(back.element_count, 0U);
+  };
+  expect("/format", "lvl-level", "format");
+  expect("/version", 2, "version 2");
+  expect("/version", "1", "version");
+  expect("/name", std::string(60, 'n'), "name");
+  expect("/bpm", 0, "bpm");
+  expect("/bpm", nullptr, "bpm");
+  expect("/beats_per_bar", 2.5, "whole");
+  expect("/seed", -1, "seed");
+  expect("/key/scale", "blue", "scale");
+  expect("/one_shot/variants", 0, "variants");
+  expect("/elements", 3, "elements");
+  expect("/elements/0", 3, "elements");
+  expect("/elements/0/type", "kazoo", "kazoo");
+  expect("/elements/0/name", "z", "'z'");
+  expect("/elements/0/name", "", "name");
+  expect("/elements/3/params/wobble", 1, "wobble");
+  expect("/elements/3/params/cutoff", 2, "cutoff");
+  expect("/elements/3/params/shape", 1.5, "shape");
+  expect("/elements/3/position", json::array({1}), "position");
+  expect("/wires/0", json::array({"z"}), "wire");
+  expect("/wires/0", json::array({"z", "nobody"}), "nobody");
+  expect("/wires/0", json::array({"speaker", "z"}), "speaker");
+  expect("/scenes/1/name", "MAIN", "MAIN");
+  expect("/scenes/0/parts/nobody", json::object(), "nobody");
+  expect("/scenes/0/parts/drums/steps/0", "x-x", "step");
+  expect("/scenes/0/parts/drums/steps/0", std::string(33, '.'), "32");
+  expect("/scenes/0/parts/drums/steps/4", "x", "rows");
+  expect("/scenes/0/parts/drums/muted", 1, "muted");
+  expect("/scenes/0/parts/z/length", 0, "length");
+  expect("/scenes/0/parts/z/notes/0", json::array({0, 1, 2}), "note");
+  expect("/scenes/0/parts/z/notes/0/2", 128, "pitch");
+  expect("/scenes/0/parts/speaker/notes", json::array({json::array({0, 1, 2, 3})}), "piano roll");
+  EXPECT_FALSE(from_json(json{}, back).ok());
+  EXPECT_FALSE(from_json(json::array(), back).ok());
+
+  json many = good;
+  for (int i = 0; i < 40; ++i)
+  {
+    many["scenes"][0]["parts"]["z"]["notes"].push_back({i, 1, 60, 100});
+  }
+  EXPECT_NE(std::string{from_json(many, back).message()}.find("room"), std::string::npos);
+}
