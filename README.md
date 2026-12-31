@@ -1,4 +1,4 @@
-# lvl-sound
+# <img src="docs/icon.png" width="32" height="32" alt=""> lvl-sound
 
 Songs, sound effects, MIDI files and soundfonts, synthesized as they play. A C++20 library shared by the
 [lvl](https://github.com/briancairl/lvl) editor, where songs are made, and the games that play them.
