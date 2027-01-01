@@ -31,6 +31,8 @@ enum class ElementType : std::uint8_t
   kSoundfont,
   kDelay,
   kReverb,
+  kVibrato,
+  kPitch,
   kSpeaker,
   _kN
 };
@@ -243,6 +245,37 @@ enum : std::size_t
   kSize,
   kDamping,
   kMix
+};
+}
+namespace vibrato
+{
+enum : std::size_t
+{
+  kRate,
+  kDepth,
+  kMix
+};
+}
+namespace pitch
+{
+enum : std::size_t
+{
+  kShift,
+  kDepth,
+  kBeats,
+  kShape,
+  kMix
+};
+/// What <code>kShape</code> may be: how it goes <code>kDepth</code> up and down in the course of <code>kBeats</code>
+enum Shape
+{
+  kSine,
+  kTriangle,
+  kRise,
+  kFall,
+  kSquare,
+  /// Somewhere else each time
+  kRandom
 };
 }
 namespace speaker

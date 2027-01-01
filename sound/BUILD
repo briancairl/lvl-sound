@@ -48,6 +48,7 @@ cc_library(
         "json",
         "memory",
         "midi",
+        "pitch",
         "player",
         "song",
         "soundfont",

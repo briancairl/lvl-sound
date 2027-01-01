@@ -184,6 +184,26 @@ TEST_F(JsonTest, SignalsAndWhatTheyDoRoundTrip)
   EXPECT_FALSE(from_json(twice, back).ok());
 }
 
+TEST_F(JsonTest, EffectsOnPitchRoundTripAndTakeANewerReader)
+{
+  fill();
+  const std::size_t vibrato = add_element(song, ElementType::kVibrato);
+  song.elements[vibrato].params[vibrato::kDepth] = 1.25F;
+  EXPECT_EQ(to_json<json>(song)["version"], 3);
+  remove_element(song, vibrato);
+  EXPECT_EQ(to_json<json>(song)["version"], 1);
+  const std::size_t pitch = add_element(song, ElementType::kPitch);
+  song.elements[pitch].params = {-7.5F, 2.0F, 0.5F, pitch::kSquare, 0.25F};
+  (void)add_element(song, ElementType::kRandomWalk);
+  const json j = to_json<json>(song);
+  EXPECT_EQ(j["version"], 3) << "whatever comes after it";
+  const Status s = from_json(j, back);
+  ASSERT_TRUE(s.ok()) << s.message();
+  EXPECT_EQ(to_json<json>(back), j);
+  EXPECT_EQ(back.elements[pitch].type, ElementType::kPitch);
+  EXPECT_EQ(back.elements[pitch].params, song.elements[pitch].params);
+}
+
 TEST_F(JsonTest, SaysWhatIsWrong)
 {
   fill();
@@ -197,7 +217,7 @@ TEST_F(JsonTest, SaysWhatIsWrong)
     EXPECT_EQ(back.element_count, 0U);
   };
   expect("/format", "lvl-level", "format");
-  expect("/version", kSongVersion + 1, "version 3");
+  expect("/version", kSongVersion + 1, "version 4");
   expect("/version", "1", "version");
   expect("/name", std::string(60, 'n'), "name");
   expect("/bpm", 0, "bpm");

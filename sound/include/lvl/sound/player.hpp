@@ -94,6 +94,14 @@ struct ElementState
   std::array<std::span<float>, 2> lines;
   std::uint32_t write = 0;
   std::array<std::array<float, 4>, 2> damping = {};
+  /// How far into its wave a vibrato is, and by how many samples it swings; below 0 until it has begun
+  float turn = 0.0F;
+  float swing = -1.0F;
+  /// How many samples ago what a changed pitch reads was written, and the same of what it is fading from, for so many
+  /// samples more
+  float age = 0.0F;
+  float old_age = 0.0F;
+  std::uint32_t fading = 0;
 };
 
 struct Player

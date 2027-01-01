@@ -101,6 +101,18 @@ constexpr ParamDesc kReverbParams[] = {
   {"damping", 0.0F, 1.0F, 0.4F, 0.05F},
   {"mix", 0.0F, 1.0F, 0.35F, 0.05F}};
 
+constexpr ParamDesc kVibratoParams[] = {
+  {"rate", 0.5F, 12.0F, 5.5F, 0.1F},
+  {"depth", 0.0F, 2.0F, 0.3F, 0.05F},
+  {"mix", 0.0F, 1.0F, 1.0F, 0.05F}};
+
+constexpr ParamDesc kPitchParams[] = {
+  {"shift", -24.0F, 24.0F, 0.0F, 0.5F},
+  {"depth", 0.0F, 12.0F, 1.0F, 0.1F},
+  {"beats", 0.25F, 16.0F, 4.0F, 0.25F, true},
+  {"shape", 0.0F, 5.0F, 0.0F, 1.0F, true},
+  {"mix", 0.0F, 1.0F, 1.0F, 0.05F}};
+
 constexpr ParamDesc kSpeakerParams[] = {{"pan", -1.0F, 1.0F, 0.0F, 0.05F}, {"gain", 0.0F, 1.0F, 0.8F, 0.05F}};
 
 constexpr std::array<ElementDesc, static_cast<std::size_t>(ElementType::_kN)> kDescs{{
@@ -115,6 +127,8 @@ constexpr std::array<ElementDesc, static_cast<std::size_t>(ElementType::_kN)> kD
   {"soundfont", "Soundfont", SignalKind::kNotes, SignalKind::kAudio, kSoundfontParams, 0, 0, false},
   {"delay", "Delay", SignalKind::kAudio, SignalKind::kAudio, kDelayParams, 0, 0, false},
   {"reverb", "Reverb", SignalKind::kAudio, SignalKind::kAudio, kReverbParams, 0, 0, false},
+  {"vibrato", "Vibrato", SignalKind::kAudio, SignalKind::kAudio, kVibratoParams, 0, 0, false},
+  {"pitch", "Pitch modulation", SignalKind::kAudio, SignalKind::kAudio, kPitchParams, 0, 0, false},
   {"speaker", "Speaker", SignalKind::kAudio, SignalKind::kNone, kSpeakerParams, 0, 0, false},
 }};
 }  // namespace
