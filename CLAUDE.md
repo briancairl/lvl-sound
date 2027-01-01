@@ -24,7 +24,7 @@ either: that is `//playback`, a library of its own, and the only one with miniau
 |---|---|
 | `element.hpp` | the element types, one table of ports, parameters and pattern sizes that files and editors work from |
 | `game_signal.hpp` | what a game says about itself, each from 0 to 1. What each means is written there: a game has to keep to it |
-| `song.hpp` | `Song`, and every change that can be made to one. Clips span one packed note table, in the order of scenes and elements |
+| `song.hpp` | `Song`, and every change that can be made to one. Clips span one packed note table, in the order of scenes and elements, and curves one of points |
 | `player.hpp` | renders a `Song`, 64 samples at a time |
 | `midi.hpp`, `midi_player.hpp` | reads MIDI files, makes songs of them, and plays them as they are |
 | `soundfont.hpp` | `Soundfont` (the samples) and `Sampler` (what plays them). The only place TinySoundFont and stb_vorbis are seen |
@@ -47,11 +47,19 @@ either: that is `//playback`, a library of its own, and the only one with miniau
   each chord, and so cannot begin in the middle of one.
 - `render` works with the parameters as the signals have them (`driven_params`), and never with an element's own. One that
   is a choice, or that memory was laid out for, is `fixed`: nothing drives it.
+- **Three things move a parameter, and they add up**: a signal says what it is instead of what it is set to
+  (`driven_params`), and a wave and a curve of the song's own are added to that (`automate`). What comes of it is held
+  within the parameter's range. Waves and curves go by the song's tick and nothing else, so they are right from wherever
+  it is played, and work in one-shots, which know of no signals.
+- **A wave or a curve may jump, and must not click**. What they add follows in some 3 ms (`kEase`), and gains, pans, mixes
+  and feedback go from one block's value to the next along a `Ramp`, as steps at each block would be heard too. Give a
+  new element's the same. What gives notes does not wait: a note goes by what there is as it begins. Nor do whole numbers.
+- An element with no wave or curve renders to the same bits as before there were any: its ramps go nowhere.
 - Rules for scenes are looked at once, as a bar begins, while parameters glide. The rule that holds goes on holding a
   little way outside its range.
 - A song's file has the least `version` that can read it (`version_of`), so that one with nothing new in it stays as it
   is. What an older reader would not play as it is meant has to raise it.
-- Parameters, patterns and notes may be changed between two calls of `render`. Elements, wires and the length of delays
+- Parameters, waves, curves, patterns and notes may be changed between two calls of `render`. Elements, wires and the length of delays
   may not: open another player.
 - A soundfont shares its samples with its samplers by a count that is not atomic: open and close them on one thread, or
   under a lock.
@@ -65,7 +73,7 @@ either: that is `//playback`, a library of its own, and the only one with miniau
 - TinySoundFont trusts what is in a file, so `check` looks through its tables first. It also misses the padding of odd
   chunks, which `FileStream` sees to. Its author does not take contributions made with AI: do not send any there.
 - stb_vorbis goes on after running out of memory in the comments of a file, hence the patch of it that `//playback` uses.
-- `Song` is 25 KiB. WebAssembly's stack is 64 KiB unless told otherwise.
+- `Song` is 36 KiB. WebAssembly's stack is 64 KiB unless told otherwise, so none may be made on it.
 
 ## Build
 

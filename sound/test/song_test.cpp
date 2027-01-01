@@ -5,7 +5,12 @@
  */
 
 // C++ Standard Library
+#include <algorithm>
 #include <array>
+#include <limits>
+#include <tuple>
+#include <utility>
+#include <vector>
 
 // GTest
 #include <gtest/gtest.h>
@@ -209,4 +214,181 @@ TEST_F(SongTest, CopiesItsNotes)
   Song small;
   ASSERT_TRUE(create(small, memory.arena, 1).ok());
   EXPECT_FALSE(copy(other, small).ok());
+}
+
+namespace
+{
+/// The curves have to be in order and span the table of points, whatever was done to them
+void expect_curves_packed(const Song& song)
+{
+  std::size_t next = 0;
+  for (std::size_t i = 0; i < song.curve_count; ++i)
+  {
+    const ParamCurve& c = song.curves[i];
+    ASSERT_EQ(c.first, next);
+    ASSERT_GT(c.count, 0U);
+    next += c.count;
+    ASSERT_LT(c.scene, song.scene_count);
+    ASSERT_LT(c.element, song.element_count);
+    if (i > 0)
+    {
+      const ParamCurve& last = song.curves[i - 1];
+      ASSERT_LT(std::tuple(last.scene, last.element, last.param), std::tuple(c.scene, c.element, c.param));
+    }
+  }
+  EXPECT_EQ(next, song.curve_point_count);
+}
+
+/// What the first point of a curve is, and how many there are
+std::pair<float, std::size_t> curve(const Song& song, std::size_t scene, std::size_t element, std::size_t param)
+{
+  const ParamCurve* const c = find_curve(song, scene, element, param);
+  return c == nullptr ? std::pair{-99.0F, std::size_t{0}}
+                      : std::pair{points_of(song, *c)[0].value, std::size_t{c->count}};
+}
+}  // namespace
+
+TEST_F(SongTest, CurvesStayPackedAndGoWithTheirElementsAndScenes)
+{
+  const std::size_t a = add_element(song, ElementType::kOscillator);
+  const std::size_t b = add_element(song, ElementType::kSpeaker);
+  const std::size_t c = add_element(song, ElementType::kReverb);
+  ASSERT_TRUE(add_scene(song, "B").ok());
+  const auto add = [&](std::size_t scene, std::size_t element, std::size_t param, float value, std::size_t count) {
+    std::vector<CurvePoint> points(count, CurvePoint{.value = value});
+    const Status s = set_curve(song, scene, element, param, points, 480);
+    ASSERT_TRUE(s.ok()) << s.message();
+    expect_curves_packed(song);
+  };
+  add(1, c, reverb::kMix, 0.1F, 3);
+  add(0, b, speaker::kGain, 0.2F, 2);
+  add(1, a, oscillator::kGain, 0.3F, 1);
+  add(0, c, reverb::kSize, 0.4F, 4);
+  add(0, b, speaker::kPan, 0.5F, 5);
+  // Longer, then shorter than what it replaces
+  add(0, b, speaker::kGain, 0.6F, 7);
+  add(0, c, reverb::kSize, 0.7F, 1);
+  EXPECT_EQ(song.curve_count, 5U);
+  EXPECT_EQ(curve(song, 1, c, reverb::kMix), std::pair(0.1F, std::size_t{3}));
+  EXPECT_EQ(curve(song, 0, b, speaker::kGain), std::pair(0.6F, std::size_t{7}));
+  EXPECT_EQ(curve(song, 0, b, speaker::kPan), std::pair(0.5F, std::size_t{5}));
+  EXPECT_EQ(curve(song, 0, c, reverb::kSize), std::pair(0.7F, std::size_t{1}));
+
+  // A scene like another has the same curves, of its own
+  ASSERT_TRUE(add_scene(song, "C", std::array<std::size_t, 1>{0}.data()).ok());
+  expect_curves_packed(song);
+  EXPECT_EQ(song.curve_count, 8U);
+  EXPECT_EQ(curve(song, 2, b, speaker::kGain), std::pair(0.6F, std::size_t{7}));
+  EXPECT_TRUE(remove_curve(song, 0, b, speaker::kGain));
+  EXPECT_FALSE(remove_curve(song, 0, b, speaker::kGain));
+  expect_curves_packed(song);
+  EXPECT_EQ(curve(song, 2, b, speaker::kGain), std::pair(0.6F, std::size_t{7}));
+
+  ASSERT_TRUE(set_wave(song, {.element = static_cast<std::uint8_t>(a), .param = oscillator::kGain}).ok());
+  ASSERT_TRUE(set_wave(song, {.element = static_cast<std::uint8_t>(c), .param = reverb::kMix, .amount = 0.5F}).ok());
+  remove_element(song, a);
+  expect_curves_packed(song);
+  EXPECT_EQ(song.wave_count, 1U);
+  ASSERT_NE(find_wave(song, c - 1, reverb::kMix), nullptr);
+  EXPECT_EQ(find_wave(song, c - 1, reverb::kMix)->amount, 0.5F);
+  EXPECT_EQ(curve(song, 1, c - 1, reverb::kMix), std::pair(0.1F, std::size_t{3}));
+  EXPECT_EQ(curve(song, 2, b - 1, speaker::kPan), std::pair(0.5F, std::size_t{5}));
+
+  remove_scene(song, 0);
+  expect_curves_packed(song);
+  EXPECT_EQ(curve(song, 0, c - 1, reverb::kMix), std::pair(0.1F, std::size_t{3}));
+  EXPECT_EQ(curve(song, 1, b - 1, speaker::kGain), std::pair(0.6F, std::size_t{7}));
+  EXPECT_EQ(song.curve_count, 4U);
+
+  Song other;
+  ASSERT_TRUE(create(other, memory.arena, 16).ok());
+  ASSERT_TRUE(copy(song, other).ok());
+  clear(song);
+  EXPECT_EQ(song.curve_count, 0U);
+  EXPECT_EQ(curve(other, 1, b - 1, speaker::kGain), std::pair(0.6F, std::size_t{7}));
+}
+
+TEST_F(SongTest, CurvesPutTheirPointsInOrderAndGoInLines)
+{
+  const std::size_t e = add_element(song, ElementType::kSpeaker);
+  const auto points =
+    std::array{CurvePoint{300, 0.5F}, CurvePoint{100, 0.0F}, CurvePoint{200, 1.0F}, CurvePoint{200, -1.0F}};
+  ASSERT_TRUE(set_curve(song, 0, e, speaker::kGain, points, 400).ok());
+  const ParamCurve& c = *find_curve(song, 0, e, speaker::kGain);
+  const auto expected =
+    std::array{CurvePoint{100, 0.0F}, CurvePoint{200, 1.0F}, CurvePoint{200, -1.0F}, CurvePoint{300, 0.5F}};
+  EXPECT_TRUE(std::ranges::equal(points_of(song, c), expected));
+  for (const double loop : {0.0, 400.0, 4000.0})
+  {
+    EXPECT_FLOAT_EQ(curve_at(song, c, loop), 0.0F);
+    EXPECT_FLOAT_EQ(curve_at(song, c, loop + 150), 0.5F);
+    EXPECT_FLOAT_EQ(curve_at(song, c, loop + 199.5), 0.995F);
+    EXPECT_FLOAT_EQ(curve_at(song, c, loop + 200), -1.0F);
+    EXPECT_FLOAT_EQ(curve_at(song, c, loop + 250), -0.25F);
+    EXPECT_FLOAT_EQ(curve_at(song, c, loop + 399.9), 0.5F);
+  }
+  // One that ends stays at its end
+  song.one_shot = true;
+  song.length = 400;
+  EXPECT_FLOAT_EQ(curve_at(song, c, 100), 0.0F);
+  EXPECT_FLOAT_EQ(curve_at(song, c, 400), 0.5F);
+  EXPECT_FLOAT_EQ(curve_at(song, c, 550), 0.5F);
+  song.length = 550;
+  EXPECT_FLOAT_EQ(curve_at(song, c, 9999), 0.5F) << "a loop and a part of one in";
+}
+
+TEST_F(SongTest, RefusesWavesAndCurvesThatCannotBe)
+{
+  const auto osc = static_cast<std::uint8_t>(add_element(song, ElementType::kOscillator));
+  const auto nan = std::numeric_limits<float>::quiet_NaN();
+  const ParamWave good{.element = osc, .param = oscillator::kPan, .amount = 2.0F};
+  const auto refused = [&](auto change) {
+    ParamWave w = good;
+    change(w);
+    EXPECT_FALSE(set_wave(song, w).ok());
+    EXPECT_EQ(song.wave_count, 0U);
+  };
+  refused([](ParamWave& w) { w.element = 1; });
+  refused([](ParamWave& w) { w.param = 11; });
+  refused([](ParamWave& w) { w.param = oscillator::kShape; });
+  refused([](ParamWave& w) { w.amount = 2.1F; });
+  refused([&](ParamWave& w) { w.amount = nan; });
+  refused([](ParamWave& w) { w.beats = 0.0F; });
+  refused([&](ParamWave& w) { w.beats = nan; });
+  refused([](ParamWave& w) { w.beats = 257.0F; });
+  ASSERT_TRUE(set_wave(song, good).ok());
+  ParamWave other = good;
+  other.shape = pitch::kFall;
+  ASSERT_TRUE(set_wave(song, other).ok()) << "in place of the first";
+  EXPECT_EQ(song.wave_count, 1U);
+  EXPECT_EQ(*find_wave(song, osc, oscillator::kPan), other);
+  EXPECT_TRUE(remove_wave(song, osc, oscillator::kPan));
+  EXPECT_FALSE(remove_wave(song, osc, oscillator::kPan));
+
+  const auto one = std::array{CurvePoint{0, 1.0F}};
+  ASSERT_TRUE(set_curve(song, 0, osc, oscillator::kPan, one, 480).ok());
+  const auto curve_refused =
+    [&](std::size_t e, std::size_t p, std::span<const CurvePoint> points, std::int32_t length) {
+      EXPECT_FALSE(set_curve(song, 0, e, p, points, length).ok());
+      EXPECT_EQ(curve(song, 0, osc, oscillator::kPan), std::pair(1.0F, std::size_t{1}));
+      expect_curves_packed(song);
+    };
+  curve_refused(1, 0, one, 480);
+  curve_refused(osc, 11, one, 480);
+  curve_refused(osc, oscillator::kShape, one, 480);
+  curve_refused(osc, oscillator::kPan, {}, 480);
+  curve_refused(osc, oscillator::kPan, one, 0);
+  curve_refused(osc, oscillator::kPan, std::array{CurvePoint{-1, 0.0F}}, 480);
+  curve_refused(osc, oscillator::kPan, std::array{CurvePoint{0, -2.1F}}, 480);
+  curve_refused(osc, oscillator::kPan, std::array{CurvePoint{0, nan}}, 480);
+  curve_refused(osc, oscillator::kGain, std::vector<CurvePoint>(kMaxCurvePoints), 480);
+
+  // All the room there is, in place of what had some of it
+  ASSERT_TRUE(set_curve(song, 0, osc, oscillator::kPan, std::vector<CurvePoint>(kMaxCurvePoints), 480).ok());
+  EXPECT_FALSE(set_curve(song, 0, osc, oscillator::kGain, one, 480).ok());
+  const std::size_t like = 0;
+  EXPECT_FALSE(add_scene(song, "B", &like).ok());
+  EXPECT_EQ(song.scene_count, 1U);
+  ASSERT_TRUE(add_scene(song, "B").ok()) << "an empty one takes none";
+  expect_curves_packed(song);
 }

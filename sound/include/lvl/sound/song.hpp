@@ -4,8 +4,9 @@
  * @file song.hpp
  *
  * A song as it is written down: elements, the wires between them, and scenes, which are what each element
- * plays in each part of the song. What happens in a game may drive its parameters and choose its scenes. A sound effect
- * is a song too, one that ends (<code>Song::one_shot</code>).
+ * plays in each part of the song. Its parameters may change as it plays, by waves and curves of its own. What happens
+ * in a game may drive them as well, and choose its scenes. A sound effect is a song too, one that ends
+ * (<code>Song::one_shot</code>).
  */
 #pragma once
 
@@ -32,6 +33,13 @@ inline constexpr std::size_t kMaxWires = 96;
 inline constexpr std::size_t kMaxScenes = 8;
 inline constexpr std::size_t kMaxModulations = 64;
 inline constexpr std::size_t kMaxSceneRules = 16;
+inline constexpr std::size_t kMaxWaves = 64;
+inline constexpr std::size_t kMaxCurves = 128;
+/// Of all curves together
+inline constexpr std::size_t kMaxCurvePoints = 1024;
+/// How long a wave may be, in beats
+inline constexpr float kMinWaveBeats = 0.125F;
+inline constexpr float kMaxWaveBeats = 256.0F;
 inline constexpr std::int32_t kMaxTicks = 1 << 28;
 
 /// An element that is not there
@@ -98,6 +106,43 @@ struct Modulation
   friend constexpr bool operator==(const Modulation&, const Modulation&) = default;
 };
 
+/// Has a parameter go up and down, over and over, around whatever it is otherwise: set to, or driven to by a signal
+struct ParamWave
+{
+  std::uint8_t element = 0;
+  std::uint8_t param = 0;
+  pitch::Shape shape = pitch::kSine;
+  /// How far either way, in what the parameter is measured in. Below 0, it goes down first.
+  float amount = 0.0F;
+  /// How long one wave is. They are counted from the start of the song.
+  float beats = 4.0F;
+
+  friend constexpr bool operator==(const ParamWave&, const ParamWave&) = default;
+};
+
+struct CurvePoint
+{
+  std::int32_t tick = 0;
+  /// What is added to the parameter here
+  float value = 0.0F;
+
+  friend constexpr bool operator==(const CurvePoint&, const CurvePoint&) = default;
+};
+
+/// What is added to a parameter in the course of a scene: lines from point to point, looped as a clip is, and level
+/// before the first and after the last. Of two at one tick, the first is where it comes from and the second where it
+/// goes on.
+struct ParamCurve
+{
+  std::uint8_t scene = 0;
+  std::uint8_t element = 0;
+  std::uint8_t param = 0;
+  /// A run of <code>Song::curve_points</code>
+  std::uint32_t first = 0;
+  std::uint32_t count = 0;
+  std::int32_t length = 16 * kTicksPerBeat;
+};
+
 /// Has a scene play while a signal is within some range. It is looked at as each bar begins.
 struct SceneRule
 {
@@ -110,7 +155,7 @@ struct SceneRule
   friend constexpr bool operator==(const SceneRule&, const SceneRule&) = default;
 };
 
-/// Some 25 KiB, not counting its notes: to be kept somewhere, rather than passed about
+/// Some 36 KiB, not counting its notes: to be kept somewhere, rather than passed about
 struct Song
 {
   Name name;
@@ -144,6 +189,16 @@ struct Song
   std::array<SceneRule, kMaxSceneRules> scene_rules = {};
   std::size_t scene_rule_count = 0;
 
+  /// At most one for each parameter
+  std::array<ParamWave, kMaxWaves> waves = {};
+  std::size_t wave_count = 0;
+  /// At most one for each parameter in each scene, by scene, element and parameter. Their points are packed in that
+  /// order too.
+  std::array<ParamCurve, kMaxCurves> curves = {};
+  std::size_t curve_count = 0;
+  std::array<CurvePoint, kMaxCurvePoints> curve_points = {};
+  std::size_t curve_point_count = 0;
+
   /// Every clip's notes, packed in the order of the scenes and their elements
   std::span<Note> notes;
   std::size_t note_count = 0;
@@ -158,6 +213,8 @@ struct Song
   {
     return std::span{scene_rules}.first(scene_rule_count);
   }
+  [[nodiscard]] std::span<const ParamWave> all_waves() const { return std::span{waves}.first(wave_count); }
+  [[nodiscard]] std::span<const ParamCurve> all_curves() const { return std::span{curves}.first(curve_count); }
 };
 
 /// Makes an empty song with room for so many notes
@@ -176,7 +233,7 @@ Status copy(const Song& from, Song& to);
 /// goes by a seed gets one that no other of its type has.
 std::size_t add_element(Song& song, ElementType type);
 
-/// Takes its wires, notes and modulations too. The elements after it move up by one.
+/// Takes its wires, notes and all that drives it too. The elements after it move up by one.
 void remove_element(Song& song, std::size_t element);
 
 /// Fails if the ports do not match, or the wire would close a loop
@@ -188,21 +245,64 @@ bool disconnect(Song& song, std::size_t from, std::size_t to);
 /// <code>Song::scene_count</code> if there is none of that name
 [[nodiscard]] std::size_t find_scene(const Song& song, std::string_view name);
 
-/// Adds a scene, in which nothing plays or, if there is room for its notes, what does in <code>like</code>
+/// Adds a scene, in which nothing plays or, if there is room for its notes and curves, what does in
+/// <code>like</code>
 Status add_scene(Song& song, std::string_view name, const std::size_t* like = nullptr);
 
-/// Takes the rules for it too. The scenes after it move up by one. A song keeps its last scene.
+/// Takes its curves and the rules for it too. The scenes after it move up by one. A song keeps its last scene.
 void remove_scene(Song& song, std::size_t scene);
 
-/// What drives a parameter, or null
+/// The signal that drives a parameter, or null
 [[nodiscard]] const Modulation* find_modulation(const Song& song, std::size_t element, std::size_t param);
 
-/// Has a signal drive a parameter, instead of whatever did. Fails if there is no such parameter, it cannot be that, or
+/// Has a signal drive a parameter, instead of whichever did. Fails if there is no such parameter, it cannot be that, or
 /// there is no room.
 Status set_modulation(Song& song, const Modulation& modulation);
 
-/// False if nothing drove it
+/// False if none drove it
 bool remove_modulation(Song& song, std::size_t element, std::size_t param);
+
+/// Null if there is none
+[[nodiscard]] const ParamWave* find_wave(const Song& song, std::size_t element, std::size_t param);
+
+/// Gives a parameter a wave, in place of any that it had. Fails if there is no such parameter, it cannot have one, or
+/// there is no room.
+Status set_wave(Song& song, const ParamWave& wave);
+
+/// False if it had none
+bool remove_wave(Song& song, std::size_t element, std::size_t param);
+
+/// Null if there is none
+[[nodiscard]] const ParamCurve* find_curve(const Song& song, std::size_t scene, std::size_t element, std::size_t param);
+
+[[nodiscard]] std::span<const CurvePoint> points_of(const Song& song, const ParamCurve& curve);
+
+/// What a curve adds at a tick of the song
+[[nodiscard]] float curve_at(const Song& song, const ParamCurve& curve, double tick);
+
+/// Gives a parameter a curve in a scene, in place of any that it had, putting its points in order. <code>points</code>
+/// may not be some of the song's own. Fails, changing nothing, if it has none, the parameter cannot have a curve, or
+/// there is no room.
+Status set_curve(
+  Song& song,
+  std::size_t scene,
+  std::size_t element,
+  std::size_t param,
+  std::span<const CurvePoint> points,
+  std::int32_t length);
+
+/// The same for <code>count</code> points which have been written past the end of the song's own, where there is no
+/// need for memory to gather them in. The parameter may not have a curve in the scene yet.
+Status commit_curve(
+  Song& song,
+  std::size_t scene,
+  std::size_t element,
+  std::size_t param,
+  std::size_t count,
+  std::int32_t length);
+
+/// False if it had none
+bool remove_curve(Song& song, std::size_t scene, std::size_t element, std::size_t param);
 
 /// Adds a rule after those there are
 Status add_scene_rule(Song& song, const SceneRule& rule);

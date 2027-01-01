@@ -8,6 +8,8 @@ Songs, sound effects, MIDI files and soundfonts, synthesized as they play. A C++
   bar.
 - **Music that writes itself**: random walks, Euclidean rhythms and drones give notes of their own, and an arpeggiator
   takes a chord apart. They go by a seed, so a song is the same each time.
+- **Parameters that move**, by waves in time with the beat and by curves drawn for each scene. They are part of the song,
+  and add to whatever a parameter is set to.
 - **Music that follows a game**, which says how things are with it: daylight, rain, wind, cold, season, speed, danger. A
   song may have any of them drive a parameter, or choose the scene.
 - **Sound effects** are songs that end. They render to samples ahead of time, in as many variants as wanted.

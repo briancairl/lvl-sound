@@ -44,6 +44,7 @@ cc_library(
         ],
     )
     for name in [
+        "automation",
         "dynamics",
         "json",
         "memory",

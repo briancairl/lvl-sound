@@ -102,6 +102,11 @@ struct ElementState
   float age = 0.0F;
   float old_age = 0.0F;
   std::uint32_t fading = 0;
+
+  /// What its waves and curves add to its parameters, which takes a moment to follow a jump
+  Params added = {};
+  /// What its parameters were as the last block ended
+  Params was = {};
 };
 
 struct Player
@@ -150,8 +155,8 @@ struct Player
 /**
  * @brief Makes a player of a song, at its first beat
  *
- * The song's parameters, patterns and notes may change while it is played, as long as nothing is being rendered. Its
- * elements, wires and the length of its delays may not: they need a new player.
+ * The song's parameters, waves, curves, patterns and notes may change while it is played, as long as nothing is being
+ * rendered. Its elements, wires and the length of its delays may not: they need a new player.
  *
  * @param font  what its soundfont elements play, which are silent without one
  */

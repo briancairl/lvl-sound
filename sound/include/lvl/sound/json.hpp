@@ -23,13 +23,18 @@ namespace lvl::sound
 {
 
 inline constexpr const char* kSongFormat = "lvl-song";
-/// The first had no signals of the game's, and nothing that writes notes by itself
-inline constexpr int kSongVersion = 3;
+/// The first had no signals of the game's, and nothing that writes notes by itself. The second had no effects on pitch,
+/// and the third no waves or curves.
+inline constexpr int kSongVersion = 4;
 
 /// The least that a reader has to know of to play a song as it is: a file says no more, so that one which has nothing
 /// new in it is as it always was
 [[nodiscard]] inline int version_of(const Song& song)
 {
+  if (song.wave_count > 0 or song.curve_count > 0)
+  {
+    return 4;
+  }
   int version = song.modulation_count > 0 or song.scene_rule_count > 0 ? 2 : 1;
   for (const Element& e : song.all_elements())
   {
@@ -257,6 +262,65 @@ template <typename J> void read_element(Reader<J>& r, const J& j, Song& song)
   }
 }
 
+/// The curves of an element in a scene, by the parameter that each is for
+template <typename J> void read_curves(Reader<J>& r, const J& j, Song& song, std::size_t scene, std::size_t element)
+{
+  const Element& e = song.elements[element];
+  for (auto it = j.begin(); it != j.end(); ++it)
+  {
+    const auto& key = it.key();
+    const int p = find_param(e.type, {key.data(), key.size()});
+    if (p < 0)
+    {
+      r.fail("there is a curve for the '%s' of '%s', which there is not", key.c_str(), e.name.c_str());
+      return;
+    }
+    if (!r.is_object(*it, "curves"))
+    {
+      return;
+    }
+    r.need(*it, "points");
+    r.need(*it, "length");
+    const J* const points = r.array(*it, "points");
+    std::int32_t length = 0;
+    r.number(*it, "length", 1, kMaxTicks, length);
+    if (!r.status.ok())
+    {
+      return;
+    }
+    const auto room = std::span{song.curve_points}.subspan(song.curve_point_count);
+    if (points->size() > room.size())
+    {
+      r.fail("the curves of a song have at most %zu points", kMaxCurvePoints);
+      return;
+    }
+    const ParamDesc& desc = describe(e.type).params[static_cast<std::size_t>(p)];
+    const double most = static_cast<double>(desc.max - desc.min);
+    for (std::size_t i = 0; i < points->size(); ++i)
+    {
+      const J& point = (*points)[i];
+      if (!point.is_array() or point.size() != 2)
+      {
+        r.fail("a point of a curve of '%s' should be its tick and its value", e.name.c_str());
+        return;
+      }
+      double tick = 0.0;
+      double value = 0.0;
+      r.number(point[0], "tick", 0, kMaxTicks, true, tick);
+      r.number(point[1], desc.name, -most, most, false, value);
+      room[i] = {static_cast<std::int32_t>(tick), static_cast<float>(value)};
+    }
+    if (r.status.ok())
+    {
+      r.status = commit_curve(song, scene, element, static_cast<std::size_t>(p), points->size(), length);
+    }
+    if (!r.status.ok())
+    {
+      return;
+    }
+  }
+}
+
 template <typename J> void read_part(Reader<J>& r, const J& j, Song& song, std::size_t scene, std::size_t element)
 {
   Part& part = song.parts[scene][element];
@@ -296,6 +360,10 @@ template <typename J> void read_part(Reader<J>& r, const J& j, Song& song, std::
         }
       }
     }
+  }
+  if (const J* const curves = r.find(j, "curves"); curves != nullptr and r.is_object(*curves, "curves"))
+  {
+    read_curves(r, *curves, song, scene, element);
   }
   const J* const notes = r.array(j, "notes");
   std::int32_t length = part.clip.length;
@@ -401,6 +469,60 @@ template <typename J> void read_range(Reader<J>& r, const J& j, double min, doub
   r.number(j, "to", min, max, to);
 }
 
+/// Which parameter of which element something drives. Null if there is no such one.
+template <typename J>
+const ParamDesc*
+read_driven(Reader<J>& r, const J& j, const Song& song, const char* what, std::uint8_t& e, std::uint8_t& p)
+{
+  Name element;
+  Name param;
+  r.name(j, "element", element);
+  r.name(j, "param", param);
+  if (!r.status.ok())
+  {
+    return nullptr;
+  }
+  const std::size_t at = find_element(song, element.view());
+  const int found = at == kNoElement ? -1 : find_param(song.elements[at].type, param.view());
+  if (found < 0)
+  {
+    r.fail("a %s drives the '%s' of '%s', which there is not", what, param.c_str(), element.c_str());
+    return nullptr;
+  }
+  e = static_cast<std::uint8_t>(at);
+  p = static_cast<std::uint8_t>(found);
+  return &describe(song.elements[at].type).params[p];
+}
+
+template <typename J> void read_wave(Reader<J>& r, const J& j, Song& song)
+{
+  if (!r.is_object(j, "waves"))
+  {
+    return;
+  }
+  ParamWave w;
+  const ParamDesc* const desc = read_driven(r, j, song, "wave", w.element, w.param);
+  if (desc == nullptr)
+  {
+    return;
+  }
+  if (find_wave(song, w.element, w.param) != nullptr)
+  {
+    r.fail("two waves drive the '%s' of '%s'", desc->name, song.elements[w.element].name.c_str());
+    return;
+  }
+  w.shape = static_cast<pitch::Shape>(r.one_of(j, "shape", pitch::kShapeNames));
+  const double most = static_cast<double>(desc->max - desc->min);
+  r.need(j, "amount");
+  r.need(j, "beats");
+  r.number(j, "amount", -most, most, w.amount);
+  r.number(j, "beats", kMinWaveBeats, kMaxWaveBeats, w.beats);
+  if (r.status.ok())
+  {
+    r.status = set_wave(song, w);
+  }
+}
+
 template <typename J> void read_modulation(Reader<J>& r, const J& j, Song& song)
 {
   if (!r.is_object(j, "modulations"))
@@ -408,30 +530,18 @@ template <typename J> void read_modulation(Reader<J>& r, const J& j, Song& song)
     return;
   }
   Modulation m;
-  Name element;
-  Name param;
   m.signal = read_signal(r, j);
-  r.name(j, "element", element);
-  r.name(j, "param", param);
-  if (!r.status.ok())
+  const ParamDesc* const driven = read_driven(r, j, song, "signal", m.element, m.param);
+  if (driven == nullptr)
   {
     return;
   }
-  const std::size_t e = find_element(song, element.view());
-  const int p = e == kNoElement ? -1 : find_param(song.elements[e].type, param.view());
-  if (p < 0)
+  const ParamDesc& desc = *driven;
+  if (find_modulation(song, m.element, m.param) != nullptr)
   {
-    r.fail("a signal drives the '%s' of '%s', which there is not", param.c_str(), element.c_str());
+    r.fail("two signals drive the '%s' of '%s'", desc.name, song.elements[m.element].name.c_str());
     return;
   }
-  m.element = static_cast<std::uint8_t>(e);
-  m.param = static_cast<std::uint8_t>(p);
-  if (find_modulation(song, e, m.param) != nullptr)
-  {
-    r.fail("two signals drive the '%s' of '%s'", param.c_str(), element.c_str());
-    return;
-  }
-  const ParamDesc& desc = describe(song.elements[e].type).params[m.param];
   read_range(r, j, desc.min, desc.max, m.from, m.to);
   if (r.status.ok())
   {
@@ -544,6 +654,13 @@ template <typename J> void read(Reader<J>& r, const J& j, Song& song)
       read_modulation(r, (*modulations)[i], song);
     }
   }
+  if (const J* const waves = r.array(j, "waves"); waves != nullptr)
+  {
+    for (std::size_t i = 0; i < waves->size() and r.status.ok(); ++i)
+    {
+      read_wave(r, (*waves)[i], song);
+    }
+  }
   if (const J* const rules = r.array(j, "scene_rules"); rules != nullptr)
   {
     for (std::size_t i = 0; i < rules->size() and r.status.ok(); ++i)
@@ -597,6 +714,30 @@ template <typename J> [[nodiscard]] J write_part(const Song& song, std::size_t s
     }
     j["length"] = part.clip.length;
     j["notes"] = std::move(notes);
+  }
+  J curves = J::object();
+  for (const ParamCurve& c : song.all_curves())
+  {
+    if (c.scene != scene or c.element != element)
+    {
+      continue;
+    }
+    J points = J::array();
+    for (const CurvePoint& p : points_of(song, c))
+    {
+      J point = J::array();
+      point.push_back(p.tick);
+      point.push_back(shortest(p.value));
+      points.push_back(std::move(point));
+    }
+    J curve = J::object();
+    curve["length"] = c.length;
+    curve["points"] = std::move(points);
+    curves[desc.params[c.param].name] = std::move(curve);
+  }
+  if (!curves.empty())
+  {
+    j["curves"] = std::move(curves);
   }
   return j;
 }
@@ -701,6 +842,22 @@ template <typename J> [[nodiscard]] J to_json(const Song& song)
       modulations.push_back(std::move(modulation));
     }
     j["modulations"] = std::move(modulations);
+  }
+  if (song.wave_count > 0)
+  {
+    J waves = J::array();
+    for (const ParamWave& w : song.all_waves())
+    {
+      const Element& e = song.elements[w.element];
+      J wave = J::object();
+      wave["element"] = text<J>(e.name.view());
+      wave["param"] = describe(e.type).params[w.param].name;
+      wave["shape"] = pitch::kShapeNames[static_cast<std::size_t>(w.shape)];
+      wave["amount"] = shortest(w.amount);
+      wave["beats"] = shortest(w.beats);
+      waves.push_back(std::move(wave));
+    }
+    j["waves"] = std::move(waves);
   }
   if (song.scene_rule_count > 0)
   {
