@@ -40,13 +40,8 @@ public:
 void* font_resize(void* p, std::size_t size)
 {
   LVL_SOUND_ASSERT(CurrentHeap != nullptr, "allocation while playing");
-  // TinySoundFont blends a font's last sample with the one after it, so there has to be one
-  void* const out = lvl::sound::heap_resize(*CurrentHeap, p, size + sizeof(float));
+  void* const out = lvl::sound::heap_resize(*CurrentHeap, p, size);
   RanOut = RanOut or out == nullptr;
-  if (out != nullptr)
-  {
-    std::memset(static_cast<std::byte*>(out) + size, 0, sizeof(float));
-  }
   return out;
 }
 
@@ -313,6 +308,14 @@ struct FileStream
     at += size;
     return true;
   }
+
+  /// The next of it where it is, if that will do for 16-bit samples
+  [[nodiscard]] const void* borrow(std::size_t size)
+  {
+    const std::byte* const here = file.data() + at;
+    const bool aligned = reinterpret_cast<std::uintptr_t>(here) % alignof(short) == 0;
+    return aligned and take(nullptr, size) ? here : nullptr;
+  }
 };
 
 [[nodiscard]] Status out_of_memory(const char* what, const Heap& heap)
@@ -336,7 +339,8 @@ Status load(Soundfont& font, std::span<const std::byte> file, Heap& heap)
   tsf_stream callbacks{
     &stream,
     [](void* s, void* out, unsigned size) { return static_cast<FileStream*>(s)->take(out, size) ? 1 : 0; },
-    [](void* s, unsigned size) { return static_cast<FileStream*>(s)->take(nullptr, size) ? 1 : 0; }};
+    [](void* s, unsigned size) { return static_cast<FileStream*>(s)->take(nullptr, size) ? 1 : 0; },
+    [](void* s, unsigned size) { return static_cast<FileStream*>(s)->borrow(size); }};
   font = {tsf_load(&callbacks), &heap};
   if (font.font == nullptr)
   {

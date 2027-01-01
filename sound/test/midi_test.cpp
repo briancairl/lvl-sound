@@ -136,7 +136,8 @@ TEST_F(MidiTest, PlaysAtTheTemposOfTheFile)
   Bytes block(std::size_t{4} << 20);
   Heap heap = make_heap(block);
   Soundfont font;
-  ASSERT_TRUE(load(font, make_soundfont(), heap).ok());
+  const Bytes font_file = make_soundfont();
+  ASSERT_TRUE(load(font, font_file, heap).ok());
   ASSERT_TRUE(read_midi(midi, example(), memory.arena).ok());
   MidiPlayer player;
   ASSERT_TRUE(open(player, midi, font).ok());
