@@ -26,6 +26,8 @@ struct SoundfontTest : testing::Test
 {
   Bytes block = Bytes(std::size_t{4} << 20);
   Heap heap = make_heap(block);
+  /// Which a font plays its samples from
+  const Bytes good = make_soundfont();
   Soundfont font;
 };
 
@@ -39,7 +41,7 @@ std::vector<float> render_for(Sampler& sampler, int frames)
 
 TEST_F(SoundfontTest, PlaysInTune)
 {
-  ASSERT_TRUE(load(font, make_soundfont(), heap).ok());
+  ASSERT_TRUE(load(font, good, heap).ok());
   EXPECT_EQ(preset_count(font), 3);
   EXPECT_STREQ(preset_name(font, 0, 5), "Other");
   EXPECT_STREQ(preset_name(font, 0, 6), "");
@@ -106,7 +108,7 @@ TEST_F(SoundfontTest, PlaysCompressedSamples)
 
 TEST_F(SoundfontTest, StaysWithinItsVoices)
 {
-  ASSERT_TRUE(load(font, make_soundfont(), heap).ok());
+  ASSERT_TRUE(load(font, good, heap).ok());
   Sampler sampler;
   ASSERT_TRUE(open(sampler, font, 16, 4).ok());
   const std::size_t used = heap.used;
@@ -133,7 +135,7 @@ TEST_F(SoundfontTest, StaysWithinItsVoices)
 
 TEST_F(SoundfontTest, FallsBackOnWhatThereIs)
 {
-  ASSERT_TRUE(load(font, make_soundfont(), heap).ok());
+  ASSERT_TRUE(load(font, good, heap).ok());
   Sampler sampler;
   ASSERT_TRUE(open(sampler, font, 1, 4).ok());
   EXPECT_TRUE(set_program(sampler, 0, 7, 5));
@@ -147,7 +149,7 @@ TEST_F(SoundfontTest, RunsOutOfMemoryGracefully)
 {
   const Bytes file = make_soundfont();
   std::size_t failures = 0;
-  for (std::size_t size = 0; size < 600000; size += 2048)
+  for (std::size_t size = 0; size < 60000; size += 128)
   {
     Heap small = make_heap(std::span{block}.first(size));
     if (Status s = load(font, file, small); !s.ok())
@@ -166,7 +168,30 @@ TEST_F(SoundfontTest, RunsOutOfMemoryGracefully)
     EXPECT_EQ(small.used, 0U);
   }
   EXPECT_GT(failures, 10U);
-  EXPECT_LT(failures, 290U);
+  EXPECT_LT(failures, 460U);
+}
+
+TEST_F(SoundfontTest, LeavesPlainSamplesInTheFile)
+{
+  const auto played = [&](std::span<const std::byte> file) {
+    EXPECT_TRUE(load(font, file, heap).ok());
+    Sampler sampler;
+    EXPECT_TRUE(open(sampler, font, 1, 8).ok());
+    note_on(sampler, 0, 69, 127);
+    auto out = render_for(sampler, 8820);
+    close(sampler);
+    return out;
+  };
+  const auto in_place = played(good);
+  // 0.1 s of them, as 16-bit ones, are 8820 bytes
+  const std::size_t tables = heap.used;
+  unload(font);
+  // Not where a 16-bit number can be read from, so it is copied
+  Bytes odd(good.size() + 1);
+  std::copy(good.begin(), good.end(), odd.begin() + 1);
+  EXPECT_EQ(played(std::span{odd}.subspan(1)), in_place);
+  EXPECT_GT(heap.used, tables + 1000);
+  unload(font);
 }
 
 TEST_F(SoundfontTest, RefusesWhatIsNotOne)
@@ -183,7 +208,6 @@ TEST_F(SoundfontTest, RefusesWhatIsNotOne)
 
 TEST_F(SoundfontTest, SurvivesDamage)
 {
-  const Bytes good = make_soundfont();
   std::mt19937 rng{11};
   int loaded = 0;
   for (int i = 0; i < 1500; ++i)

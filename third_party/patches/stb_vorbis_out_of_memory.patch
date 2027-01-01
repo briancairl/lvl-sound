@@ -1,0 +1,26 @@
+--- a/stb_vorbis.c
++++ b/stb_vorbis.c
+@@ -3663,6 +3663,7 @@
+    {
+       f->comment_list = (char**) setup_malloc(f, sizeof(char*) * (f->comment_list_length));
+       if (f->comment_list == NULL)                  return error(f, VORBIS_outofmem);
++      memset(f->comment_list, 0, sizeof(char*) * (f->comment_list_length));
+    }
+ 
+    for(i=0; i < f->comment_list_length; ++i) {
+@@ -4210,10 +4211,12 @@
+    int i,j;
+ 
+    setup_free(p, p->vendor);
+-   for (i=0; i < p->comment_list_length; ++i) {
+-      setup_free(p, p->comment_list[i]);
++   if (p->comment_list) {
++      for (i=0; i < p->comment_list_length; ++i) {
++         setup_free(p, p->comment_list[i]);
++      }
++      setup_free(p, p->comment_list);
+    }
+-   setup_free(p, p->comment_list);
+ 
+    if (p->residue_config) {
+       for (i=0; i < p->residue_count; ++i) {

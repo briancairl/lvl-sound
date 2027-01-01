@@ -2,6 +2,9 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("//bazel:copts.bzl", "LVL_SOUND_COPTS")
 
+# A plain tone, for //playback's tests as well
+exports_files(["test/data/sine.ogg"])
+
 cc_library(
     name = "sound",
     srcs = [

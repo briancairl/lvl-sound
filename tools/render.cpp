@@ -257,7 +257,7 @@ template <typename P> double render_timed(P& player, std::vector<float>& sound)
     {
       return s;
     }
-    font_memory.resize(font_file.size() * (o.soundfont.ends_with(".sf3") ? 24 : 4) + (std::size_t{16} << 20));
+    font_memory.resize(font_file.size() * (o.soundfont.ends_with(".sf3") ? 24 : 1) + (std::size_t{16} << 20));
     heap = make_heap(font_memory);
     if (Status s = load(font, font_file, heap); !s.ok())
     {

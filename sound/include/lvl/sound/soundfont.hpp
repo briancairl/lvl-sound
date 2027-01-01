@@ -38,8 +38,9 @@ struct Soundfont
 /**
  * @brief Reads an SF2 or SF3 file
  *
- * Its samples become 32-bit floats, so an SF2 needs some four times its size in <code>heap</code> while loading and
- * twice its size after. An SF3 is compressed, and may need twenty times its size.
+ * <code>file</code> has to stay as it is until the font is unloaded: the samples of an SF2 are played from there, and
+ * only its tables are in <code>heap</code>. An SF3 is compressed, and decoded into <code>heap</code> at some ten times
+ * its size.
  */
 Status load(Soundfont& font, std::span<const std::byte> file, Heap& heap);
 
