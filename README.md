@@ -11,10 +11,13 @@ Songs, sound effects, MIDI files and soundfonts, synthesized as they play. A C++
   song may have any of them drive a parameter, or choose the scene.
 - **Sound effects** are songs that end. They render to samples ahead of time, in as many variants as wanted.
 - **MIDI files** play as they are, or are made into songs to edit.
-- **Soundfonts** are SF2 and SF3, by [TinySoundFont](https://github.com/schellingb/TinySoundFont).
+- **Soundfonts** are SF2 and SF3, by [TinySoundFont](https://github.com/schellingb/TinySoundFont). An SF2 takes
+  no more memory than its file does.
+- **Recordings** are WAV, Ogg Vorbis, MP3 and FLAC, read as they play or all at once, by
+  [miniaudio](https://miniaud.io), which also opens the sound device.
 
-It makes samples and nothing else: opening a sound device is up to whoever uses it, and so are the memory and the JSON
-library.
+`//sound` makes samples and nothing else, and `//playback` has the recordings and the device, for those who want them.
+The memory is the caller's, and so is the JSON library.
 
 ## Use
 

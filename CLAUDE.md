@@ -15,7 +15,8 @@ Those of lvl and gft, which both build this into themselves:
 4. **Data-oriented.** Plain structs, free functions over them.
 5. **No made-up music.** Songs, sounds and presets are people's to make. Tests use plain tones.
 
-It depends on neither lvl nor a game, nor on a windowing, UI or audio device library.
+It depends on neither lvl nor a game, nor on a windowing or UI library. `//sound` opens no device and reads no recordings
+either: that is `//playback`, a library of its own, and the only one with miniaudio in it.
 
 ## Where things are
 
@@ -28,6 +29,8 @@ It depends on neither lvl nor a game, nor on a windowing, UI or audio device lib
 | `midi.hpp`, `midi_player.hpp` | reads MIDI files, makes songs of them, and plays them as they are |
 | `soundfont.hpp` | `Soundfont` (the samples) and `Sampler` (what plays them). The only place TinySoundFont and stb_vorbis are seen |
 | `json.hpp` | songs to and from JSON |
+| `recording.hpp` (`//playback`) | `Recording`, read as it plays, and `decode`, all of one at once. WAV, Ogg, MP3 and FLAC |
+| `device.hpp` (`//playback`) | `Device`, whose thread calls a function of the caller's for what to play. `kSilent` is for tests |
 
 ## To know
 
@@ -47,9 +50,16 @@ It depends on neither lvl nor a game, nor on a windowing, UI or audio device lib
   may not: open another player.
 - A soundfont shares its samples with its samplers by a count that is not atomic: open and close them on one thread, or
   under a lock.
+- **A soundfont is played from its file**, which the caller has to keep until it is unloaded. An SF2 takes its own size
+  and next to nothing besides. TinySoundFont as it comes makes floats of all of it, which was four times that
+  (`third_party/patches/tsf_samples_in_place.patch`). Only an SF3 has samples of its own.
+- A device's thread calls the function it is given, so what that reads has to be locked against what changes it.
+- JavaScript in `EM_ASM` needs `// clang-format off`, which takes `=>` apart otherwise, and nothing notices until a page
+  is opened.
 - stb_vorbis is compiled in under other names (`soundfont.cpp`), since lvl's and gft's own copies are linked beside it.
 - TinySoundFont trusts what is in a file, so `check` looks through its tables first. It also misses the padding of odd
   chunks, which `FileStream` sees to. Its author does not take contributions made with AI: do not send any there.
+- stb_vorbis goes on after running out of memory in the comments of a file, hence the patch of it that `//playback` uses.
 - `Song` is 25 KiB. WebAssembly's stack is 64 KiB unless told otherwise.
 
 ## Build

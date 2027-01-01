@@ -53,30 +53,25 @@ bool fail(Device& d, const char* what, ma_result result)
 }
 
 #if defined(__EMSCRIPTEN__)
+// clang-format off: what is in here is JavaScript, which it would take `=>` apart in
 /// A page may only make itself heard once something has been done to it. miniaudio waits for a click, and a game may
 /// well be started with a key.
 void listen_for_keys()
 {
   EM_ASM({
-    if (!window.lvlSoundListens)
-    {
+    if (!window.lvlSoundListens) {
       window.lvlSoundListens = true;
-      window.addEventListener(
-        'keydown',
-        () = >
-          {
-        for (const device of window.miniaudio?.devices ?? [])
-        {
-          if (device?.webaudio?.state === 'suspended' && device.state === window.miniaudio.device_state.started)
-          {
+      window.addEventListener('keydown', () => {
+        for (const device of window.miniaudio?.devices ?? []) {
+          if (device?.webaudio?.state === 'suspended' && device.state === window.miniaudio.device_state.started) {
             device.webaudio.resume();
           }
         }
-          },
-        true);
+      }, true);
     }
   });
 }
+// clang-format on
 #endif
 
 bool open(Device& d)

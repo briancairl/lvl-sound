@@ -192,6 +192,14 @@ TEST_F(RecordingTest, OggPlaysAsItIsDecoded)
   EXPECT_EQ(heap.used, used);
   const float loudest = static_cast<float>(*std::max_element(samples.values.begin(), samples.values.end())) / 32768.0F;
   EXPECT_NEAR(*std::max_element(sound.begin(), sound.end()), loudest, 0.05F);
+  // From its start again, which takes nothing more either: a game does it while it plays
+  std::vector<float> again(sound.size());
+  rewind(*recording);
+  ASSERT_EQ(read(*recording, sound, true), sound.size());
+  rewind(*recording);
+  ASSERT_EQ(read(*recording, again, true), again.size());
+  EXPECT_EQ(sound, again);
+  EXPECT_EQ(heap.used, used);
   close(recording);
   release(samples, heap);
 }
