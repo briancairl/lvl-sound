@@ -53,8 +53,7 @@ struct ParamDesc
   float init;
   /// Between the values worth choosing from; 1 is for whole numbers only
   float step;
-  /// Whether it is a choice, which going from one value to another would go through others of: no signal of the game's
-  /// may drive it
+  /// Whether it is a choice, which going from one value to another would go through others of: nothing may drive it
   bool fixed = false;
 };
 
@@ -277,6 +276,8 @@ enum Shape
   /// Somewhere else each time
   kRandom
 };
+/// As files name them
+inline constexpr std::array<const char*, 6> kShapeNames{"sine", "triangle", "rise", "fall", "square", "random"};
 }
 namespace speaker
 {

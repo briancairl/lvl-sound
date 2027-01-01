@@ -5,6 +5,7 @@
  */
 
 // C++ Standard Library
+#include <algorithm>
 #include <array>
 #include <map>
 #include <string>
@@ -204,6 +205,111 @@ TEST_F(JsonTest, EffectsOnPitchRoundTripAndTakeANewerReader)
   EXPECT_EQ(back.elements[pitch].params, song.elements[pitch].params);
 }
 
+TEST_F(JsonTest, WavesAndCurvesRoundTripAndTakeANewerReader)
+{
+  fill();
+  const std::size_t osc = find_element(song, "oscillator");
+  const std::size_t out = find_element(song, "speaker");
+  const json plain = to_json<json>(song);
+  EXPECT_EQ(plain["version"], 1);
+  EXPECT_FALSE(plain.contains("waves"));
+  const auto element = [](std::size_t e) { return static_cast<std::uint8_t>(e); };
+  ASSERT_TRUE(
+    set_wave(
+      song,
+      {.element = element(osc), .param = oscillator::kCutoff, .shape = pitch::kRandom, .amount = -0.3F, .beats = 1.1F})
+      .ok());
+  EXPECT_EQ(to_json<json>(song)["version"], 4);
+  ASSERT_TRUE(set_wave(song, {.element = element(out), .param = speaker::kPan, .amount = 2.0F}).ok());
+  // In another order than they are kept in, or than they are in the file
+  const auto points = std::array{CurvePoint{0, -0.7F}, CurvePoint{480, 0.0F}, CurvePoint{480, 0.1F}};
+  ASSERT_TRUE(set_curve(song, 1, out, speaker::kGain, points, 960).ok());
+  ASSERT_TRUE(set_curve(song, 0, osc, oscillator::kPan, std::array{CurvePoint{7, 0.25F}}, 77).ok());
+  ASSERT_TRUE(set_curve(song, 0, osc, oscillator::kAttack, points, 480).ok());
+  ASSERT_TRUE(set_modulation(song, {.element = element(out), .param = speaker::kPan, .from = -1.0F, .to = 0.5F}).ok());
+
+  std::string text;
+  print(to_json<json>(song), text);
+  const Status s = from_json(json::parse(text), back);
+  ASSERT_TRUE(s.ok()) << s.message();
+  std::string again;
+  print(to_json<json>(back), again);
+  EXPECT_EQ(text, again);
+  EXPECT_TRUE(std::ranges::equal(back.all_waves(), song.all_waves()));
+  ASSERT_EQ(back.curve_count, 3U);
+  for (const ParamCurve& c : song.all_curves())
+  {
+    const ParamCurve* const other = find_curve(back, c.scene, c.element, c.param);
+    ASSERT_NE(other, nullptr);
+    EXPECT_EQ(other->length, c.length);
+    EXPECT_TRUE(std::ranges::equal(points_of(back, *other), points_of(song, c)));
+  }
+  EXPECT_NE(text.find("[480,0.1]"), std::string::npos) << text;
+
+  EXPECT_TRUE(remove_wave(song, osc, oscillator::kCutoff));
+  EXPECT_TRUE(remove_wave(song, out, speaker::kPan));
+  EXPECT_EQ(to_json<json>(song)["version"], 4) << "for its curves";
+  while (song.curve_count > 0)
+  {
+    const ParamCurve c = song.curves[0];
+    EXPECT_TRUE(remove_curve(song, c.scene, c.element, c.param));
+  }
+  EXPECT_TRUE(remove_modulation(song, out, speaker::kPan));
+  EXPECT_EQ(to_json<json>(song), plain);
+}
+
+TEST_F(JsonTest, SaysWhatIsWrongWithWavesAndCurves)
+{
+  fill();
+  const std::size_t osc = find_element(song, "oscillator");
+  ASSERT_TRUE(
+    set_wave(song, {.element = static_cast<std::uint8_t>(osc), .param = oscillator::kPan, .amount = 1.0F}).ok());
+  ASSERT_TRUE(set_curve(song, 0, osc, oscillator::kGain, std::array{CurvePoint{0, 0.5F}}, 480).ok());
+  const json good = to_json<json>(song);
+  const auto expect = [&](const std::string& pointer, const json& value, const char* why) {
+    json bad = good;
+    bad[json::json_pointer{pointer}] = value;
+    const Status s = from_json(bad, back);
+    EXPECT_FALSE(s.ok()) << pointer;
+    EXPECT_NE(std::string{s.message()}.find(why), std::string::npos) << s.message();
+    EXPECT_EQ(back.element_count, 0U);
+    EXPECT_EQ(back.wave_count, 0U);
+    EXPECT_EQ(back.curve_count, 0U);
+    EXPECT_EQ(back.curve_point_count, 0U);
+  };
+  expect("/waves", 1, "waves");
+  expect("/waves/0", 1, "waves");
+  expect("/waves/0/element", "nobody", "nobody");
+  expect("/waves/0/param", "wobble", "wobble");
+  expect("/waves/0/param", "shape", "nothing can drive");
+  expect("/waves/0/shape", "zigzag", "shape");
+  expect("/waves/0/amount", 2.5, "amount");
+  expect("/waves/0/amount", nullptr, "amount");
+  expect("/waves/0/beats", 0, "beats");
+  expect("/waves/0/beats", 1000, "beats");
+  expect("/waves/1", good["waves"][0], "two waves");
+  const std::string curves = "/scenes/0/parts/oscillator/curves";
+  expect(curves, 1, "curves");
+  expect(curves + "/wobble", good[json::json_pointer{curves + "/gain"}], "wobble");
+  expect(curves + "/shape", good[json::json_pointer{curves + "/gain"}], "nothing can drive");
+  expect(curves + "/gain", 1, "curves");
+  expect(curves + "/gain", json::object({{"length", 480}}), "points");
+  expect(curves + "/gain", json::object({{"points", json::array()}}), "length");
+  expect(curves + "/gain/length", 0, "length");
+  expect(curves + "/gain/points", 1, "points");
+  expect(curves + "/gain/points", json::array(), "needs a point");
+  expect(curves + "/gain/points/0", json::array({1}), "tick");
+  expect(curves + "/gain/points/0/0", -1, "tick");
+  expect(curves + "/gain/points/0/0", 0.5, "tick");
+  expect(curves + "/gain/points/0/1", 1.5, "gain");
+  json many = json::array();
+  for (std::size_t i = 0; i <= kMaxCurvePoints; ++i)
+  {
+    many.push_back({i, 0});
+  }
+  expect(curves + "/gain/points", many, "at most");
+}
+
 TEST_F(JsonTest, SaysWhatIsWrong)
 {
   fill();
@@ -217,7 +323,7 @@ TEST_F(JsonTest, SaysWhatIsWrong)
     EXPECT_EQ(back.element_count, 0U);
   };
   expect("/format", "lvl-level", "format");
-  expect("/version", kSongVersion + 1, "version 4");
+  expect("/version", kSongVersion + 1, "version 5");
   expect("/version", "1", "version");
   expect("/name", std::string(60, 'n'), "name");
   expect("/bpm", 0, "bpm");

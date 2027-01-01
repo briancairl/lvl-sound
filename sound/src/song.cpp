@@ -6,8 +6,13 @@
 
 // C++ Standard Library
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <iterator>
+#include <limits>
+#include <memory>
 #include <tuple>
+#include <type_traits>
 
 // LVL
 #include "lvl/sound/assert.hpp"
@@ -17,6 +22,13 @@ namespace lvl::sound
 {
 namespace
 {
+/// In place, since one on its way there would take up over half of WebAssembly's stack
+void make_empty(Song& song)
+{
+  static_assert(std::is_trivially_destructible_v<Song>);
+  std::construct_at(&song);
+}
+
 /// Whether <code>to</code> can be reached from <code>from</code>. The wires close no loop, so this ends.
 [[nodiscard]] bool reaches(const Song& song, std::size_t from, std::size_t to)
 {
@@ -88,6 +100,128 @@ check_notes(const Song& song, std::size_t scene, std::size_t element, std::span<
   return {};
 }
 
+/// Whether there is a parameter that something may drive
+Status check_driven(const Song& song, std::size_t element, std::size_t param)
+{
+  if (element >= song.element_count)
+  {
+    return Status::error("no such element");
+  }
+  const Element& e = song.elements[element];
+  const auto params = describe(e.type).params;
+  if (param >= params.size())
+  {
+    return Status::error("'%s' has no such parameter", e.name.c_str());
+  }
+  if (params[param].fixed)
+  {
+    return Status::error("nothing can drive the '%s' of '%s'", params[param].name, e.name.c_str());
+  }
+  return {};
+}
+
+/// Whether so much may be added to a parameter. Written so that what is not a number may not.
+Status check_added(const Song& song, std::size_t element, std::size_t param, float value)
+{
+  const Element& e = song.elements[element];
+  const ParamDesc& desc = describe(e.type).params[param];
+  const float most = desc.max - desc.min;
+  if (!(value >= -most and value <= most))
+  {
+    return Status::error(
+      "the '%s' of '%s' can change by at most %g", desc.name, e.name.c_str(), static_cast<double>(most));
+  }
+  return {};
+}
+
+Status check_curve(
+  const Song& song,
+  std::size_t scene,
+  std::size_t element,
+  std::size_t param,
+  std::span<const CurvePoint> points,
+  std::int32_t length)
+{
+  LVL_SOUND_ASSERT(scene < song.scene_count, "no such scene");
+  if (Status s = check_driven(song, element, param); !s.ok())
+  {
+    return s;
+  }
+  if (length < 1 or length > kMaxTicks)
+  {
+    return Status::error("a curve cannot be %d ticks long", length);
+  }
+  if (points.empty())
+  {
+    return Status::error("a curve needs a point");
+  }
+  for (const CurvePoint& p : points)
+  {
+    if (p.tick < 0 or p.tick > kMaxTicks)
+    {
+      return Status::error("a curve cannot have a point at %d ticks", p.tick);
+    }
+    if (Status s = check_added(song, element, param, p.value); !s.ok())
+    {
+      return s;
+    }
+  }
+  return {};
+}
+
+[[nodiscard]] auto order_of(const ParamCurve& c) { return std::tuple{c.scene, c.element, c.param}; }
+
+void pack_curves(Song& song)
+{
+  std::uint32_t first = 0;
+  for (ParamCurve& c : std::span{song.curves}.first(song.curve_count))
+  {
+    c.first = first;
+    first += c.count;
+  }
+  song.curve_point_count = first;
+}
+
+/// Puts a curve where it belongs, and the points that are written past the end of the song's own
+void insert_curve(Song& song, ParamCurve curve)
+{
+  const auto curves = std::span{song.curves}.first(song.curve_count);
+  const auto at = std::ranges::upper_bound(curves, order_of(curve), {}, order_of) - curves.begin();
+  const auto end = static_cast<std::ptrdiff_t>(song.curve_point_count);
+  const auto first =
+    at == std::ssize(curves) ? end : static_cast<std::ptrdiff_t>(curves[static_cast<std::size_t>(at)].first);
+  const auto points = song.curve_points.begin();
+  // In order, and two at one tick in the order that they came in. This asks for no memory, as a stable sort does.
+  for (auto i = points + end; i != points + end + curve.count; ++i)
+  {
+    std::rotate(std::ranges::upper_bound(points + end, i, i->tick, {}, &CurvePoint::tick), i, i + 1);
+  }
+  std::rotate(points + first, points + end, points + end + curve.count);
+  std::copy_backward(
+    song.curves.begin() + at, song.curves.begin() + std::ssize(curves), song.curves.begin() + std::ssize(curves) + 1);
+  song.curves[static_cast<std::size_t>(at)] = curve;
+  ++song.curve_count;
+  pack_curves(song);
+}
+
+/// Takes the curves of which something is true, and their points
+template <typename Fn> void remove_curves(Song& song, Fn gone)
+{
+  std::size_t kept = 0;
+  std::size_t points = 0;
+  for (const ParamCurve c : song.all_curves())
+  {
+    if (!gone(c))
+    {
+      std::copy_n(song.curve_points.begin() + c.first, c.count, song.curve_points.begin() + std::ptrdiff_t(points));
+      points += c.count;
+      song.curves[kept++] = c;
+    }
+  }
+  song.curve_count = kept;
+  pack_curves(song);
+}
+
 void sort_notes(std::span<Note> notes)
 {
   std::ranges::sort(notes, {}, [](const Note& n) { return std::tie(n.start, n.pitch, n.length, n.velocity); });
@@ -101,7 +235,7 @@ Status create(Song& song, Arena& arena, std::size_t note_capacity)
   {
     return Status::error("no memory for a song of %zu notes", note_capacity);
   }
-  song = Song{};
+  make_empty(song);
   song.notes = notes;
   return {};
 }
@@ -109,7 +243,7 @@ Status create(Song& song, Arena& arena, std::size_t note_capacity)
 void clear(Song& song)
 {
   const auto notes = song.notes;
-  song = Song{};
+  make_empty(song);
   song.notes = notes;
 }
 
@@ -195,6 +329,18 @@ void remove_element(Song& song, std::size_t element)
   for (Modulation& m : std::span{song.modulations}.first(song.modulation_count))
   {
     m.element = static_cast<std::uint8_t>(m.element - (m.element > element ? 1 : 0));
+  }
+  const auto waves = std::span{song.waves}.first(song.wave_count);
+  song.wave_count -=
+    std::ranges::remove_if(waves, [element](const ParamWave& w) { return w.element == element; }).size();
+  for (ParamWave& w : std::span{song.waves}.first(song.wave_count))
+  {
+    w.element = static_cast<std::uint8_t>(w.element - (w.element > element ? 1 : 0));
+  }
+  remove_curves(song, [element](const ParamCurve& c) { return c.element == element; });
+  for (ParamCurve& c : std::span{song.curves}.first(song.curve_count))
+  {
+    c.element = static_cast<std::uint8_t>(c.element - (c.element > element ? 1 : 0));
   }
   const auto elements = std::span{song.elements}.first(song.element_count);
   std::copy(
@@ -287,6 +433,27 @@ Status add_scene(Song& song, std::string_view name, const std::size_t* like)
     {
       return Status::error("no room for the scene's %zu notes", count);
     }
+    std::size_t curves = 0;
+    std::size_t points = 0;
+    for (const ParamCurve& c : song.all_curves())
+    {
+      curves += c.scene == *like ? 1 : 0;
+      points += c.scene == *like ? c.count : 0;
+    }
+    if (curves > kMaxCurves - song.curve_count or points > kMaxCurvePoints - song.curve_point_count)
+    {
+      return Status::error("no room for the scene's %zu curves of %zu points", curves, points);
+    }
+    // The new scene is the last, and so are its curves
+    for (std::size_t i = 0, n = song.curve_count; i < n; ++i)
+    {
+      if (ParamCurve c = song.curves[i]; c.scene == *like)
+      {
+        std::ranges::copy(points_of(song, c), song.curve_points.begin() + std::ptrdiff_t(song.curve_point_count));
+        c.scene = static_cast<std::uint8_t>(scene);
+        insert_curve(song, c);
+      }
+    }
     std::copy_n(song.notes.data() + first, count, song.notes.data() + song.note_count);
     song.parts[scene] = source;
     for (Part& part : song.parts[scene])
@@ -330,6 +497,11 @@ void remove_scene(Song& song, std::size_t scene)
   {
     r.scene = static_cast<std::uint8_t>(r.scene - (r.scene > scene ? 1 : 0));
   }
+  remove_curves(song, [scene](const ParamCurve& c) { return c.scene == scene; });
+  for (ParamCurve& c : std::span{song.curves}.first(song.curve_count))
+  {
+    c.scene = static_cast<std::uint8_t>(c.scene - (c.scene > scene ? 1 : 0));
+  }
 }
 
 const Modulation* find_modulation(const Song& song, std::size_t element, std::size_t param)
@@ -346,17 +518,12 @@ Status set_modulation(Song& song, const Modulation& modulation)
   {
     return Status::error("no such element or signal");
   }
+  if (Status s = check_driven(song, modulation.element, modulation.param); !s.ok())
+  {
+    return s;
+  }
   const Element& e = song.elements[modulation.element];
-  const auto params = describe(e.type).params;
-  if (modulation.param >= params.size())
-  {
-    return Status::error("'%s' has no such parameter", e.name.c_str());
-  }
-  const ParamDesc& desc = params[modulation.param];
-  if (desc.fixed)
-  {
-    return Status::error("nothing can drive the '%s' of '%s'", desc.name, e.name.c_str());
-  }
+  const ParamDesc& desc = describe(e.type).params[modulation.param];
   // Written so that what is not a number is not in range either
   const auto in_range = [&desc](float v) { return v >= desc.min and v <= desc.max; };
   if (!in_range(modulation.from) or !in_range(modulation.to))
@@ -392,6 +559,161 @@ bool remove_modulation(Song& song, std::size_t element, std::size_t param)
   const auto at = all.begin() + (m - song.modulations.data());
   std::copy(at + 1, all.end(), at);
   --song.modulation_count;
+  return true;
+}
+
+const ParamWave* find_wave(const Song& song, std::size_t element, std::size_t param)
+{
+  const auto all = song.all_waves();
+  const auto it =
+    std::ranges::find_if(all, [&](const ParamWave& w) { return w.element == element and w.param == param; });
+  return it == all.end() ? nullptr : &*it;
+}
+
+Status set_wave(Song& song, const ParamWave& wave)
+{
+  if (Status s = check_driven(song, wave.element, wave.param); !s.ok())
+  {
+    return s;
+  }
+  if (Status s = check_added(song, wave.element, wave.param, wave.amount); !s.ok())
+  {
+    return s;
+  }
+  if (static_cast<std::size_t>(wave.shape) >= pitch::kShapeNames.size())
+  {
+    return Status::error("no such shape");
+  }
+  if (!(wave.beats >= kMinWaveBeats and wave.beats <= kMaxWaveBeats))
+  {
+    return Status::error(
+      "a wave is from %g to %g beats long", static_cast<double>(kMinWaveBeats), static_cast<double>(kMaxWaveBeats));
+  }
+  if (const ParamWave* const old = find_wave(song, wave.element, wave.param); old != nullptr)
+  {
+    song.waves[static_cast<std::size_t>(old - song.waves.data())] = wave;
+    return {};
+  }
+  if (song.wave_count == kMaxWaves)
+  {
+    return Status::error("at most %zu parameters of a song can have waves", kMaxWaves);
+  }
+  song.waves[song.wave_count++] = wave;
+  return {};
+}
+
+bool remove_wave(Song& song, std::size_t element, std::size_t param)
+{
+  const ParamWave* const w = find_wave(song, element, param);
+  if (w == nullptr)
+  {
+    return false;
+  }
+  const auto all = std::span{song.waves}.first(song.wave_count);
+  const auto at = all.begin() + (w - song.waves.data());
+  std::copy(at + 1, all.end(), at);
+  --song.wave_count;
+  return true;
+}
+
+const ParamCurve* find_curve(const Song& song, std::size_t scene, std::size_t element, std::size_t param)
+{
+  const auto all = song.all_curves();
+  const auto it = std::ranges::find_if(
+    all, [&](const ParamCurve& c) { return c.scene == scene and c.element == element and c.param == param; });
+  return it == all.end() ? nullptr : &*it;
+}
+
+std::span<const CurvePoint> points_of(const Song& song, const ParamCurve& curve)
+{
+  return std::span{song.curve_points}.subspan(curve.first, curve.count);
+}
+
+float curve_at(const Song& song, const ParamCurve& curve, double tick)
+{
+  const auto points = points_of(song, curve);
+  const auto length = static_cast<double>(curve.length);
+  // A one-shot that rings out stays where it got to, rather than beginning again
+  const double end = song.one_shot ? static_cast<double>(song.length) : std::numeric_limits<double>::infinity();
+  double at = std::fmod(std::min(tick, end), length);
+  at = tick >= end and at == 0.0 ? length : at;
+  const auto next =
+    std::ranges::upper_bound(points, at, {}, [](const CurvePoint& p) { return static_cast<double>(p.tick); });
+  if (next == points.begin())
+  {
+    return points.front().value;
+  }
+  const CurvePoint& a = *(next - 1);
+  if (next == points.end())
+  {
+    return a.value;
+  }
+  return a.value + (next->value - a.value) * static_cast<float>((at - a.tick) / (next->tick - a.tick));
+}
+
+Status set_curve(
+  Song& song,
+  std::size_t scene,
+  std::size_t element,
+  std::size_t param,
+  std::span<const CurvePoint> points,
+  std::int32_t length)
+{
+  if (Status s = check_curve(song, scene, element, param, points, length); !s.ok())
+  {
+    return s;
+  }
+  const ParamCurve* const old = find_curve(song, scene, element, param);
+  if (old == nullptr and song.curve_count == kMaxCurves)
+  {
+    return Status::error("a song has at most %zu curves", kMaxCurves);
+  }
+  if (points.size() > kMaxCurvePoints - song.curve_point_count + (old == nullptr ? 0 : old->count))
+  {
+    return Status::error("the curves of a song have at most %zu points", kMaxCurvePoints);
+  }
+  (void)remove_curve(song, scene, element, param);
+  std::ranges::copy(points, song.curve_points.begin() + std::ptrdiff_t(song.curve_point_count));
+  return commit_curve(song, scene, element, param, points.size(), length);
+}
+
+Status commit_curve(
+  Song& song,
+  std::size_t scene,
+  std::size_t element,
+  std::size_t param,
+  std::size_t count,
+  std::int32_t length)
+{
+  LVL_SOUND_ASSERT(count <= kMaxCurvePoints - song.curve_point_count, "there was no room for the points");
+  const auto points = std::span{song.curve_points}.subspan(song.curve_point_count, count);
+  if (Status s = check_curve(song, scene, element, param, points, length); !s.ok())
+  {
+    return s;
+  }
+  LVL_SOUND_ASSERT(find_curve(song, scene, element, param) == nullptr, "there is a curve already");
+  if (song.curve_count == kMaxCurves)
+  {
+    return Status::error("a song has at most %zu curves", kMaxCurves);
+  }
+  insert_curve(
+    song,
+    {.scene = static_cast<std::uint8_t>(scene),
+     .element = static_cast<std::uint8_t>(element),
+     .param = static_cast<std::uint8_t>(param),
+     .count = static_cast<std::uint32_t>(count),
+     .length = length});
+  return {};
+}
+
+bool remove_curve(Song& song, std::size_t scene, std::size_t element, std::size_t param)
+{
+  if (find_curve(song, scene, element, param) == nullptr)
+  {
+    return false;
+  }
+  remove_curves(
+    song, [&](const ParamCurve& c) { return c.scene == scene and c.element == element and c.param == param; });
   return true;
 }
 
