@@ -36,6 +36,11 @@ either: that is `//playback`, a library of its own, and the only one with miniau
 
 - **Adding an element type**: a row in `element.cpp`'s table, its parameter indices in `element.hpp`, a `run_` function and
   a case in `player.cpp`. The JSON follows from the table. Append parameters: their order is that of the enums.
+- **Vibrato and pitch modulation are effects on sound**, and not on notes, so they take anything: a soundfont, drums, a
+  whole mix. Both read a line of what has been (`kPitchLine`) from a place that moves. Vibrato's swings back and forth,
+  which is exact. A pitch that is held has to jump once it runs out of line, and `find_splice` looks for where that is
+  heard the least, among jumps of up to a wave of 50 Hz more than the least. It is some 10 to 20 ms late for that, and
+  not at all with nothing to change. `pitch_test` measures them wave by wave.
 - **A one-shot has to be rendered alike each time**, so randomness comes from the song's seed and the variant.
 - **What writes notes has to write the same ones from wherever it is played**: a game skips through what cannot be heard.
   So a note follows from the seed and which step it is, and not from what was played before. An arpeggio starts over with

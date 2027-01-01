@@ -27,6 +27,11 @@ constexpr float kSilence = 1e-4F;
 constexpr std::uint32_t kReverbPart = 4096;
 constexpr std::size_t kReverbLine = 8 * kReverbPart;
 constexpr int kSamplerVoices = 48;
+/// Samples of what has been, for what changes the pitch of it to read from
+constexpr std::uint32_t kPitchLine = 4096;
+/// The least number of samples ago that can be read in between two
+constexpr float kNearest = 2.0F;
+constexpr float kFurthest = static_cast<float>(kPitchLine) - 4.0F;
 /// Seconds in which a parameter goes most of the way to where a signal has it
 constexpr float kGlide = 0.25F;
 /// How far outside its range a signal may be for a rule that holds to go on holding, so that one which hovers at the
@@ -151,6 +156,9 @@ struct Gains
     return delay_line(song, e);
   case ElementType::kReverb:
     return kReverbLine;
+  case ElementType::kVibrato:
+  case ElementType::kPitch:
+    return kPitchLine;
   default:
     return 0;
   }
@@ -190,6 +198,10 @@ void silence(Player& player)
     s.damping = {};
     s.held_count = 0;
     s.restart = true;
+    s.turn = 0.0F;
+    s.swing = -1.0F;
+    s.age = 0.0F;
+    s.fading = 0;
     std::ranges::fill(s.lines[0], 0.0F);
     std::ranges::fill(s.lines[1], 0.0F);
     if (s.sampler.font != nullptr)
@@ -970,6 +982,162 @@ void run_reverb(Player& player, std::size_t e, const Params& p, Signal& out)
   }
 }
 
+/// A line as it was so many samples ago, and not only whole ones: a curve through the four about there
+[[nodiscard]] float read_back(std::span<const float> line, std::uint32_t write, float age)
+{
+  const auto whole = static_cast<std::uint32_t>(age);
+  const float t = age - static_cast<float>(whole);
+  const auto at = [&](std::uint32_t ago) { return line[(write - ago) & (kPitchLine - 1)]; };
+  const float a = at(whole - 1);
+  const float b = at(whole);
+  const float c = at(whole + 1);
+  const float d = at(whole + 2);
+  return b + 0.5F * t * (c - a + t * (2.0F * a - 5.0F * b + 4.0F * c - d + t * (3.0F * (b - c) + d - a)));
+}
+
+/// Plays what it is given from further back and then from closer again, and so lower and then higher
+void run_vibrato(Player& player, std::size_t e, const Params& p, Signal& out)
+{
+  // Seconds in which it swings most of the way to as far as it is set to: to jump there would be heard
+  static const float kEase = 1.0F - std::exp(-kDt / 0.1F);
+  ElementState& s = player.states[e];
+  const float turn = p[vibrato::kRate] * kDt;
+  // At its fastest it gains or loses this much of a sample with each
+  const float fastest = std::exp2(p[vibrato::kDepth] / 12.0F) - 1.0F;
+  const float swing = fastest / (kTwoPi * turn);
+  const float mix = p[vibrato::kMix];
+  s.swing = s.swing < 0.0F ? swing : s.swing;
+  for (std::size_t i = 0; i < kBlockSize; ++i, ++s.write)
+  {
+    s.swing += kEase * (swing - s.swing);
+    advance(s.turn, turn);
+    const float age = std::min(kFurthest, kNearest + s.swing * (1.0F - std::cos(kTwoPi * s.turn)));
+    for (std::size_t c = 0; c < 2; ++c)
+    {
+      float& sample = c == 0 ? out.left[i] : out.right[i];
+      s.lines[c][s.write & (kPitchLine - 1)] = sample;
+      sample += mix * (read_back(s.lines[c], s.write, age) - sample);
+    }
+  }
+}
+
+/// From -1 to 1
+[[nodiscard]] float wave(const Player& player, std::size_t e, int shape, double turns)
+{
+  const double whole = std::floor(turns);
+  const auto t = static_cast<float>(turns - whole);
+  switch (shape)
+  {
+  case pitch::kTriangle:
+    return t < 0.25F ? 4.0F * t : t < 0.75F ? 2.0F - 4.0F * t : 4.0F * t - 4.0F;
+  case pitch::kRise:
+    return 2.0F * t - 1.0F;
+  case pitch::kFall:
+    return 1.0F - 2.0F * t;
+  case pitch::kSquare:
+    return t < 0.5F ? 1.0F : -1.0F;
+  case pitch::kRandom:
+    return 2.0F * unit(chance(player, static_cast<float>(e), static_cast<std::int64_t>(whole), 2)) - 1.0F;
+  default:
+    return sine(t);
+  }
+}
+
+/// How many samples further on or back, from <code>nearest</code>, the sound is most like what it is at
+/// <code>age</code>, so that going on from there is heard as little as can be
+[[nodiscard]] float find_splice(const ElementState& s, float age, std::uint32_t nearest, bool back)
+{
+  // A whole wave of 50 Hz, both of where to look and of what to compare
+  constexpr std::uint32_t kLook = 882;
+  const auto here = static_cast<std::uint32_t>(age);
+  const auto at = [&s](std::uint32_t ago) {
+    const std::uint32_t i = (s.write - ago) & (kPitchLine - 1);
+    return s.lines[0][i] + s.lines[1][i];
+  };
+  const auto unlike = [&](std::uint32_t by, std::uint32_t stride) {
+    const std::uint32_t there = back ? here + by : here - by;
+    float sum = 0.0F;
+    for (std::uint32_t k = 0; k < kLook; k += stride)
+    {
+      const float d = at(here + k) - at(there + k);
+      sum += d * d;
+    }
+    return sum;
+  };
+  // Roughly, and then to the sample
+  constexpr std::uint32_t kRough = 4;
+  std::uint32_t best = nearest;
+  float least = unlike(nearest, 2 * kRough);
+  for (std::uint32_t by = nearest + kRough; by < nearest + kLook; by += kRough)
+  {
+    if (const float u = unlike(by, 2 * kRough); u < least)
+    {
+      least = u;
+      best = by;
+    }
+  }
+  const std::uint32_t from = std::max(nearest, best - kRough + 1);
+  const std::uint32_t to = std::min(best + kRough, nearest + kLook);
+  least = unlike(best, 2);
+  for (std::uint32_t by = from; by < to; ++by)
+  {
+    if (const float u = unlike(by, 2); u < least)
+    {
+      least = u;
+      best = by;
+    }
+  }
+  return static_cast<float>(best);
+}
+
+/// Plays what it is given faster or slower than it comes. It then runs out of it or falls behind, and goes back or on
+/// to where the sound is the most alike, fading from the one to the other.
+void run_pitch(Player& player, std::size_t e, const Params& p, const Span& span, Signal& out)
+{
+  constexpr std::uint32_t kFade = 256;
+  ElementState& s = player.states[e];
+  const double turns = span.start / (static_cast<double>(p[pitch::kBeats]) * kTicksPerBeat);
+  const float way = wave(player, e, static_cast<int>(std::round(p[pitch::kShape])), turns);
+  const float semitones = std::clamp(p[pitch::kShift] + p[pitch::kDepth] * way, -24.0F, 24.0F);
+  // What is read gets this much older with each sample, or younger
+  const float aging = 1.0F - std::exp2(semitones / 12.0F);
+  const float mix = p[pitch::kMix];
+  // Far enough that it is not there again before it has faded
+  const auto nearest = static_cast<std::uint32_t>(static_cast<float>(kFade) * (1.0F + std::abs(aging)));
+  // Where it has to turn: what it fades from goes on for as long as that takes
+  const float youngest = kNearest + static_cast<float>(kFade) * std::max(0.0F, -aging);
+  const float oldest = kNearest + static_cast<float>(nearest + 882);
+  s.age = std::max(s.age, kNearest);
+  for (std::size_t i = 0; i < kBlockSize; ++i, ++s.write)
+  {
+    for (std::size_t c = 0; c < 2; ++c)
+    {
+      s.lines[c][s.write & (kPitchLine - 1)] = c == 0 ? out.left[i] : out.right[i];
+    }
+    if (s.fading == 0 and ((aging < 0.0F and s.age < youngest) or (aging > 0.0F and s.age > oldest)))
+    {
+      const float by = find_splice(s, s.age, nearest, aging < 0.0F);
+      s.old_age = s.age;
+      s.age += aging < 0.0F ? by : -by;
+      s.fading = kFade;
+    }
+    const float old = static_cast<float>(s.fading) / static_cast<float>(kFade);
+    for (std::size_t c = 0; c < 2; ++c)
+    {
+      float& sample = c == 0 ? out.left[i] : out.right[i];
+      float changed = read_back(s.lines[c], s.write, s.age);
+      if (s.fading > 0)
+      {
+        changed += old * (read_back(s.lines[c], s.write, s.old_age) - changed);
+      }
+      sample += mix * (changed - sample);
+    }
+    s.fading -= s.fading > 0 ? 1U : 0U;
+    s.age = std::clamp(s.age + aging, kNearest, kFurthest);
+    s.old_age = std::clamp(s.old_age + aging, kNearest, kFurthest);
+  }
+}
+
 void run_speaker(const Params& p, Signal& out)
 {
   const Gains gains = panned(1.4F * p[speaker::kGain], p[speaker::kPan]);
@@ -1031,6 +1199,14 @@ void render_block(Player& player)
     case ElementType::kReverb:
       gather_sound(player, e, out);
       run_reverb(player, e, p, out);
+      break;
+    case ElementType::kVibrato:
+      gather_sound(player, e, out);
+      run_vibrato(player, e, p, out);
+      break;
+    case ElementType::kPitch:
+      gather_sound(player, e, out);
+      run_pitch(player, e, p, span, out);
       break;
     case ElementType::kSpeaker:
       gather_sound(player, e, out);

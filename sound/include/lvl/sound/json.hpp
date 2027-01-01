@@ -24,19 +24,31 @@ namespace lvl::sound
 
 inline constexpr const char* kSongFormat = "lvl-song";
 /// The first had no signals of the game's, and nothing that writes notes by itself
-inline constexpr int kSongVersion = 2;
+inline constexpr int kSongVersion = 3;
 
 /// The least that a reader has to know of to play a song as it is: a file says no more, so that one which has nothing
 /// new in it is as it always was
 [[nodiscard]] inline int version_of(const Song& song)
 {
-  bool is_new = song.modulation_count > 0 or song.scene_rule_count > 0;
+  int version = song.modulation_count > 0 or song.scene_rule_count > 0 ? 2 : 1;
   for (const Element& e : song.all_elements())
   {
-    is_new = is_new or e.type == ElementType::kRandomWalk or e.type == ElementType::kEuclidean or
-      e.type == ElementType::kDrone or e.type == ElementType::kArpeggiator;
+    switch (e.type)
+    {
+    case ElementType::kVibrato:
+    case ElementType::kPitch:
+      return 3;
+    case ElementType::kRandomWalk:
+    case ElementType::kEuclidean:
+    case ElementType::kDrone:
+    case ElementType::kArpeggiator:
+      version = 2;
+      break;
+    default:
+      break;
+    }
   }
-  return is_new ? 2 : 1;
+  return version;
 }
 
 namespace json_detail

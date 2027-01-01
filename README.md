@@ -4,7 +4,8 @@ Songs, sound effects, MIDI files and soundfonts, synthesized as they play. A C++
 [lvl](https://github.com/briancairl/lvl) editor, where songs are made, and the games that play them.
 
 - **Songs** are elements wired together: sequencers, piano rolls and drums into oscillators and soundfont instruments,
-  through delays and reverbs, to a speaker. Each has up to eight scenes, which change on the bar.
+  through delays, reverbs, vibrato and pitch modulation, to a speaker. Each has up to eight scenes, which change on the
+  bar.
 - **Music that writes itself**: random walks, Euclidean rhythms and drones give notes of their own, and an arpeggiator
   takes a chord apart. They go by a seed, so a song is the same each time.
 - **Music that follows a game**, which says how things are with it: daylight, rain, wind, cold, season, speed, danger. A
