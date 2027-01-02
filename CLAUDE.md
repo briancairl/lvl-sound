@@ -51,6 +51,10 @@ either: that is `//playback`, a library of its own, and the only one with miniau
   (`driven_params`), and a wave and a curve of the song's own are added to that (`automate`). What comes of it is held
   within the parameter's range. Waves and curves go by the song's tick and nothing else, so they are right from wherever
   it is played, and work in one-shots, which know of no signals.
+- **A curve may have a second one**, for the same parameter and scene, that a signal turns it into (`ParamCurve::second`).
+  It is a curve of its own in the table, right after the first, and goes when that does. What counts is somewhere between
+  the two by what the signal is (`curve_at` with signals), so the shape changes, where a signal that drives the parameter
+  only moves it. A song with one is of version 5.
 - **A wave or a curve may jump, and must not click**. What they add follows in some 3 ms (`kEase`), and gains, pans, mixes
   and feedback go from one block's value to the next along a `Ramp`, as steps at each block would be heard too. Give a
   new element's the same. What gives notes does not wait: a note goes by what there is as it begins. Nor do whole numbers.

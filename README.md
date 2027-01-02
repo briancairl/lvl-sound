@@ -11,7 +11,7 @@ Songs, sound effects, MIDI files and soundfonts, synthesized as they play. A C++
 - **Parameters that move**, by waves in time with the beat and by curves drawn for each scene. They are part of the song,
   and add to whatever a parameter is set to.
 - **Music that follows a game**, which says how things are with it: daylight, rain, wind, cold, season, speed, danger. A
-  song may have any of them drive a parameter, or choose the scene.
+  song may have any of them drive a parameter, turn one curve into another, or choose the scene.
 - **Sound effects** are songs that end. They render to samples ahead of time, in as many variants as wanted.
 - **MIDI files** play as they are, or are made into songs to edit.
 - **Soundfonts** are SF2 and SF3, by [TinySoundFont](https://github.com/schellingb/TinySoundFont). An SF2 takes

@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string_view>
 
 // LVL
@@ -24,13 +25,20 @@ namespace lvl::sound
 
 inline constexpr const char* kSongFormat = "lvl-song";
 /// The first had no signals of the game's, and nothing that writes notes by itself. The second had no effects on pitch,
-/// and the third no waves or curves.
-inline constexpr int kSongVersion = 4;
+/// the third no waves or curves, and the fourth no curves that signals turn into others.
+inline constexpr int kSongVersion = 5;
 
 /// The least that a reader has to know of to play a song as it is: a file says no more, so that one which has nothing
 /// new in it is as it always was
 [[nodiscard]] inline int version_of(const Song& song)
 {
+  for (const ParamCurve& c : song.all_curves())
+  {
+    if (c.second)
+    {
+      return 5;
+    }
+  }
   if (song.wave_count > 0 or song.curve_count > 0)
   {
     return 4;
@@ -262,11 +270,72 @@ template <typename J> void read_element(Reader<J>& r, const J& j, Song& song)
   }
 }
 
+template <typename J> [[nodiscard]] GameSignal read_signal(Reader<J>& r, const J& j)
+{
+  Name name;
+  r.name(j, "signal", name);
+  const GameSignal signal = find_game_signal(name.view());
+  if (signal == GameSignal::_kN)
+  {
+    r.fail("there is no signal '%s'", name.c_str());
+  }
+  return signal;
+}
+
+/// One curve of a parameter, the second if it is given a signal
+template <typename J>
+void read_curve(
+  Reader<J>& r,
+  const J& j,
+  Song& song,
+  std::size_t scene,
+  std::size_t element,
+  std::size_t param,
+  std::optional<GameSignal> signal = {})
+{
+  const Element& e = song.elements[element];
+  r.need(j, "points");
+  r.need(j, "length");
+  const J* const points = r.array(j, "points");
+  std::int32_t length = 0;
+  r.number(j, "length", 1, kMaxTicks, length);
+  if (!r.status.ok())
+  {
+    return;
+  }
+  const auto room = std::span{song.curve_points}.subspan(song.curve_point_count);
+  if (points->size() > room.size())
+  {
+    r.fail("the curves of a song have at most %zu points", kMaxCurvePoints);
+    return;
+  }
+  const ParamDesc& desc = describe(e.type).params[param];
+  const double most = static_cast<double>(desc.max - desc.min);
+  for (std::size_t i = 0; i < points->size(); ++i)
+  {
+    const J& point = (*points)[i];
+    if (!point.is_array() or point.size() != 2)
+    {
+      r.fail("a point of a curve of '%s' should be its tick and its value", e.name.c_str());
+      return;
+    }
+    double tick = 0.0;
+    double value = 0.0;
+    r.number(point[0], "tick", 0, kMaxTicks, true, tick);
+    r.number(point[1], desc.name, -most, most, false, value);
+    room[i] = {static_cast<std::int32_t>(tick), static_cast<float>(value)};
+  }
+  if (r.status.ok())
+  {
+    r.status = commit_curve(song, scene, element, param, points->size(), length, signal);
+  }
+}
+
 /// The curves of an element in a scene, by the parameter that each is for
 template <typename J> void read_curves(Reader<J>& r, const J& j, Song& song, std::size_t scene, std::size_t element)
 {
   const Element& e = song.elements[element];
-  for (auto it = j.begin(); it != j.end(); ++it)
+  for (auto it = j.begin(); it != j.end() and r.status.ok(); ++it)
   {
     const auto& key = it.key();
     const int p = find_param(e.type, {key.data(), key.size()});
@@ -279,44 +348,16 @@ template <typename J> void read_curves(Reader<J>& r, const J& j, Song& song, std
     {
       return;
     }
-    r.need(*it, "points");
-    r.need(*it, "length");
-    const J* const points = r.array(*it, "points");
-    std::int32_t length = 0;
-    r.number(*it, "length", 1, kMaxTicks, length);
-    if (!r.status.ok())
+    const auto param = static_cast<std::size_t>(p);
+    read_curve(r, *it, song, scene, element, param);
+    const J* const second = r.status.ok() ? r.find(*it, "second") : nullptr;
+    if (second == nullptr or !r.is_object(*second, "second"))
     {
-      return;
+      continue;
     }
-    const auto room = std::span{song.curve_points}.subspan(song.curve_point_count);
-    if (points->size() > room.size())
+    if (const GameSignal signal = read_signal(r, *second); r.status.ok())
     {
-      r.fail("the curves of a song have at most %zu points", kMaxCurvePoints);
-      return;
-    }
-    const ParamDesc& desc = describe(e.type).params[static_cast<std::size_t>(p)];
-    const double most = static_cast<double>(desc.max - desc.min);
-    for (std::size_t i = 0; i < points->size(); ++i)
-    {
-      const J& point = (*points)[i];
-      if (!point.is_array() or point.size() != 2)
-      {
-        r.fail("a point of a curve of '%s' should be its tick and its value", e.name.c_str());
-        return;
-      }
-      double tick = 0.0;
-      double value = 0.0;
-      r.number(point[0], "tick", 0, kMaxTicks, true, tick);
-      r.number(point[1], desc.name, -most, most, false, value);
-      room[i] = {static_cast<std::int32_t>(tick), static_cast<float>(value)};
-    }
-    if (r.status.ok())
-    {
-      r.status = commit_curve(song, scene, element, static_cast<std::size_t>(p), points->size(), length);
-    }
-    if (!r.status.ok())
-    {
-      return;
+      read_curve(r, *second, song, scene, element, param, signal);
     }
   }
 }
@@ -446,18 +487,6 @@ template <typename J> void read_scene(Reader<J>& r, const J& j, Song& song, std:
       read_part(r, *part, song, scene, e);
     }
   }
-}
-
-template <typename J> [[nodiscard]] GameSignal read_signal(Reader<J>& r, const J& j)
-{
-  Name name;
-  r.name(j, "signal", name);
-  const GameSignal signal = find_game_signal(name.view());
-  if (signal == GameSignal::_kN)
-  {
-    r.fail("there is no signal '%s'", name.c_str());
-  }
-  return signal;
 }
 
 /// How far a range goes, both ends of which there have to be
@@ -733,6 +762,13 @@ template <typename J> [[nodiscard]] J write_part(const Song& song, std::size_t s
     J curve = J::object();
     curve["length"] = c.length;
     curve["points"] = std::move(points);
+    if (c.second)
+    {
+      // The first is there, as it comes before
+      curve["signal"] = describe(c.signal).name;
+      curves[desc.params[c.param].name]["second"] = std::move(curve);
+      continue;
+    }
     curves[desc.params[c.param].name] = std::move(curve);
   }
   if (!curves.empty())
