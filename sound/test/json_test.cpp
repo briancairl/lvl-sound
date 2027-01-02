@@ -258,6 +258,50 @@ TEST_F(JsonTest, WavesAndCurvesRoundTripAndTakeANewerReader)
   EXPECT_EQ(to_json<json>(song), plain);
 }
 
+TEST_F(JsonTest, SecondCurvesRoundTripAndTakeANewerReader)
+{
+  fill();
+  const std::size_t out = find_element(song, "speaker");
+  const auto day = std::array{CurvePoint{0, -0.5F}, CurvePoint{480, 0.0F}};
+  const auto night = std::array{CurvePoint{0, 0.1F}, CurvePoint{100, -0.2F}, CurvePoint{900, 0.0F}};
+  ASSERT_TRUE(set_curve(song, 1, out, speaker::kGain, day, 480).ok());
+  ASSERT_TRUE(set_curve(song, 1, out, speaker::kPan, day, 480).ok());
+  const json without = to_json<json>(song);
+  EXPECT_EQ(without["version"], 4) << "as one with a curve was before there were second ones";
+  ASSERT_TRUE(set_curve(song, 1, out, speaker::kGain, night, 960, GameSignal::kCold).ok());
+
+  const json j = to_json<json>(song);
+  EXPECT_EQ(j["version"], 5);
+  const std::string at = "/scenes/1/parts/speaker/curves/gain/second";
+  EXPECT_EQ(j.at(json::json_pointer{at + "/signal"}), "cold");
+  const Status s = from_json(j, back);
+  ASSERT_TRUE(s.ok()) << s.message();
+  EXPECT_EQ(to_json<json>(back), j);
+  const ParamCurve* const second = find_curve(back, 1, out, speaker::kGain, true);
+  ASSERT_NE(second, nullptr);
+  EXPECT_EQ(second->signal, GameSignal::kCold);
+  EXPECT_EQ(second->length, 960);
+  EXPECT_TRUE(std::ranges::equal(points_of(back, *second), night));
+  EXPECT_TRUE(std::ranges::equal(points_of(back, *find_curve(back, 1, out, speaker::kGain)), day));
+
+  const auto expect = [&](const std::string& pointer, const json& value, const char* why) {
+    json bad = j;
+    bad[json::json_pointer{pointer}] = value;
+    const Status s = from_json(bad, back);
+    EXPECT_FALSE(s.ok()) << pointer;
+    EXPECT_NE(std::string{s.message()}.find(why), std::string::npos) << s.message();
+    EXPECT_EQ(back.curve_count, 0U);
+  };
+  expect(at, 1, "second");
+  expect(at + "/signal", "moon", "moon");
+  expect(at + "/signal", 1, "signal");
+  expect(at + "/points", json::array(), "needs a point");
+  expect(at + "/length", 0, "length");
+
+  EXPECT_TRUE(remove_curve(song, 1, out, speaker::kGain, true));
+  EXPECT_EQ(to_json<json>(song), without);
+}
+
 TEST_F(JsonTest, SaysWhatIsWrongWithWavesAndCurves)
 {
   fill();
@@ -323,7 +367,7 @@ TEST_F(JsonTest, SaysWhatIsWrong)
     EXPECT_EQ(back.element_count, 0U);
   };
   expect("/format", "lvl-level", "format");
-  expect("/version", kSongVersion + 1, "version 5");
+  expect("/version", kSongVersion + 1, "version 6");
   expect("/version", "1", "version");
   expect("/name", std::string(60, 'n'), "name");
   expect("/bpm", 0, "bpm");

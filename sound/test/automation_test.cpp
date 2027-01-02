@@ -234,6 +234,44 @@ TEST_F(AutomationTest, AddsToWhatItIsSetToAndToWhatASignalHasItBe)
   EXPECT_NEAR(loud(danger, 1.5), 0.9F, 0.03F);
 }
 
+TEST_F(AutomationTest, ASignalTurnsACurveIntoItsSecond)
+{
+  // Comes up over two beats by night, and goes away over them by day
+  curve(0, out, speaker::kGain, {{0, -0.4F}, {960, 0.4F}}, 960);
+  ASSERT_TRUE(
+    set_curve(
+      song, 0, out, speaker::kGain, std::array{CurvePoint{0, 0.4F}, CurvePoint{960, -0.4F}}, 960, GameSignal::kDaylight)
+      .ok());
+  const auto at = [&](float daylight, float early, float late) {
+    SCOPED_TRACE(daylight);
+    GameSignals signals = default_game_signals();
+    signals[static_cast<std::size_t>(GameSignal::kDaylight)] = daylight;
+    start();
+    set_signals(player, signals);
+    const auto sound = play(2 * kBeat);
+    EXPECT_NEAR(loud(sound, 0.5), early, 0.02F);
+    EXPECT_NEAR(loud(sound, 1.5), late, 0.02F);
+  };
+  at(0.0F, 0.3F, 0.7F);
+  at(1.0F, 0.7F, 0.3F);
+  at(0.5F, 0.5F, 0.5F);
+  at(0.25F, 0.4F, 0.6F);
+
+  // From one to the other as it plays, without a click
+  start();
+  const float still = sharpest(play(2 * kBeat), kBeat / 4, 2 * kBeat - kBeat / 4);
+  GameSignals night = default_game_signals();
+  night[static_cast<std::size_t>(GameSignal::kDaylight)] = 0.0F;
+  (void)play(kBeat / 2);
+  set_signals(player, night);
+  const auto changing = play(kBeat);
+  EXPECT_LT(sharpest(changing, 0, kBeat), still + 0.01F);
+  (void)play(16 * kBeat + kBeat / 2);
+  const auto after = play(2 * kBeat);
+  EXPECT_NEAR(loud(after, 0.5), 0.3F, 0.02F);
+  EXPECT_NEAR(loud(after, 1.5), 0.7F, 0.02F);
+}
+
 TEST_F(AutomationTest, IsTheSameFromWhereverItIsPlayedAndHoweverItIsAskedFor)
 {
   const std::size_t reverb = add_element(song, ElementType::kReverb);

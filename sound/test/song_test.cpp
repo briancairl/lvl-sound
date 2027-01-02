@@ -233,8 +233,10 @@ void expect_curves_packed(const Song& song)
     if (i > 0)
     {
       const ParamCurve& last = song.curves[i - 1];
-      ASSERT_LT(std::tuple(last.scene, last.element, last.param), std::tuple(c.scene, c.element, c.param));
+      const auto key = [](const ParamCurve& k) { return std::tuple(k.scene, k.element, k.param, k.second); };
+      ASSERT_LT(key(last), key(c));
     }
+    ASSERT_TRUE(!c.second or find_curve(song, c.scene, c.element, c.param) != nullptr);
   }
   EXPECT_EQ(next, song.curve_point_count);
 }
@@ -306,6 +308,58 @@ TEST_F(SongTest, CurvesStayPackedAndGoWithTheirElementsAndScenes)
   clear(song);
   EXPECT_EQ(song.curve_count, 0U);
   EXPECT_EQ(curve(other, 1, b - 1, speaker::kGain), std::pair(0.6F, std::size_t{7}));
+}
+
+TEST_F(SongTest, ASecondCurveGoesWithTheFirst)
+{
+  (void)add_element(song, ElementType::kOscillator);
+  const std::size_t e = add_element(song, ElementType::kSpeaker);
+  const auto low = std::array{CurvePoint{0, -0.4F}, CurvePoint{100, 0.0F}};
+  const auto high = std::array{CurvePoint{0, 0.4F}};
+  EXPECT_FALSE(set_curve(song, 0, e, speaker::kGain, high, 480, GameSignal::kRain).ok()) << "of what?";
+  EXPECT_FALSE(set_curve_signal(song, 0, e, speaker::kGain, GameSignal::kRain));
+  ASSERT_TRUE(set_curve(song, 0, e, speaker::kGain, low, 200).ok());
+  ASSERT_TRUE(set_curve(song, 0, e, speaker::kPan, high, 200).ok());
+  ASSERT_TRUE(set_curve(song, 0, e, speaker::kGain, high, 480, GameSignal::kRain).ok());
+  EXPECT_EQ(song.curve_count, 3U);
+  expect_curves_packed(song);
+
+  // As far from the one to the other as the signal is
+  const ParamCurve* first = find_curve(song, 0, e, speaker::kGain);
+  GameSignals signals = default_game_signals();
+  const auto at = [&](float rain, double tick) {
+    signals[static_cast<std::size_t>(GameSignal::kRain)] = rain;
+    return curve_at(song, *first, tick, signals);
+  };
+  EXPECT_FLOAT_EQ(at(0.0F, 50), -0.2F);
+  EXPECT_FLOAT_EQ(at(1.0F, 50), 0.4F);
+  EXPECT_FLOAT_EQ(at(0.5F, 50), 0.1F);
+  EXPECT_FLOAT_EQ(at(0.25F, 250), -0.05F) << "each goes by its own length";
+  EXPECT_TRUE(set_curve_signal(song, 0, e, speaker::kGain, GameSignal::kWind));
+  EXPECT_FLOAT_EQ(at(1.0F, 50), -0.2F) << "another signal has it now";
+  EXPECT_FLOAT_EQ(curve_at(song, *find_curve(song, 0, e, speaker::kPan), 50, signals), 0.4F);
+
+  // A first that is replaced keeps its second
+  ASSERT_TRUE(set_curve(song, 0, e, speaker::kGain, high, 480).ok());
+  ASSERT_NE(find_curve(song, 0, e, speaker::kGain, true), nullptr);
+  ASSERT_TRUE(set_curve(song, 0, e, speaker::kGain, low, 480, GameSignal::kCold).ok());
+  EXPECT_EQ(find_curve(song, 0, e, speaker::kGain, true)->signal, GameSignal::kCold);
+  EXPECT_EQ(song.curve_count, 3U);
+  expect_curves_packed(song);
+
+  const std::size_t like = 0;
+  ASSERT_TRUE(add_scene(song, "B", &like).ok());
+  EXPECT_EQ(song.curve_count, 6U);
+  expect_curves_packed(song);
+  EXPECT_TRUE(remove_curve(song, 0, e, speaker::kGain, true));
+  EXPECT_FALSE(remove_curve(song, 0, e, speaker::kGain, true));
+  ASSERT_NE(find_curve(song, 0, e, speaker::kGain), nullptr);
+  EXPECT_TRUE(remove_curve(song, 1, e, speaker::kGain)) << "and the second with it";
+  EXPECT_EQ(song.curve_count, 3U);
+  expect_curves_packed(song);
+  remove_element(song, 0);
+  EXPECT_EQ(song.curve_count, 3U);
+  expect_curves_packed(song);
 }
 
 TEST_F(SongTest, CurvesPutTheirPointsInOrderAndGoInLines)

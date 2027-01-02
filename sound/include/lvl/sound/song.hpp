@@ -14,6 +14,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -132,6 +133,9 @@ struct CurvePoint
 /// What is added to a parameter in the course of a scene: lines from point to point, looped as a clip is, and level
 /// before the first and after the last. Of two at one tick, the first is where it comes from and the second where it
 /// goes on.
+///
+/// There may be a second one for the same parameter and scene, which a signal of the game's turns the first into: while
+/// that is 0 it is the first that counts, while it is 1 it is the second, and in between it is as far between the two.
 struct ParamCurve
 {
   std::uint8_t scene = 0;
@@ -141,6 +145,9 @@ struct ParamCurve
   std::uint32_t first = 0;
   std::uint32_t count = 0;
   std::int32_t length = 16 * kTicksPerBeat;
+  /// Whether it is the second, and if so the signal that it is for
+  bool second = false;
+  GameSignal signal = GameSignal::kDaylight;
 };
 
 /// Has a scene play while a signal is within some range. It is looked at as each bar begins.
@@ -192,8 +199,8 @@ struct Song
   /// At most one for each parameter
   std::array<ParamWave, kMaxWaves> waves = {};
   std::size_t wave_count = 0;
-  /// At most one for each parameter in each scene, by scene, element and parameter. Their points are packed in that
-  /// order too.
+  /// At most one for each parameter in each scene and a second to that, by scene, element and parameter. Their points
+  /// are packed in that order too.
   std::array<ParamCurve, kMaxCurves> curves = {};
   std::size_t curve_count = 0;
   std::array<CurvePoint, kMaxCurvePoints> curve_points = {};
@@ -273,23 +280,28 @@ Status set_wave(Song& song, const ParamWave& wave);
 bool remove_wave(Song& song, std::size_t element, std::size_t param);
 
 /// Null if there is none
-[[nodiscard]] const ParamCurve* find_curve(const Song& song, std::size_t scene, std::size_t element, std::size_t param);
+[[nodiscard]] const ParamCurve*
+find_curve(const Song& song, std::size_t scene, std::size_t element, std::size_t param, bool second = false);
 
 [[nodiscard]] std::span<const CurvePoint> points_of(const Song& song, const ParamCurve& curve);
 
-/// What a curve adds at a tick of the song
+/// What a curve adds at a tick of the song, by itself
 [[nodiscard]] float curve_at(const Song& song, const ParamCurve& curve, double tick);
 
+/// The same for a first curve along with its second, if it has one, by what the signals are
+[[nodiscard]] float curve_at(const Song& song, const ParamCurve& curve, double tick, const GameSignals& signals);
+
 /// Gives a parameter a curve in a scene, in place of any that it had, putting its points in order. <code>points</code>
-/// may not be some of the song's own. Fails, changing nothing, if it has none, the parameter cannot have a curve, or
-/// there is no room.
+/// may not be some of the song's own. Given a signal, it is the second one, for which there has to be a first. Fails,
+/// changing nothing, if it has no points, the parameter cannot have a curve, or there is no room.
 Status set_curve(
   Song& song,
   std::size_t scene,
   std::size_t element,
   std::size_t param,
   std::span<const CurvePoint> points,
-  std::int32_t length);
+  std::int32_t length,
+  std::optional<GameSignal> signal = {});
 
 /// The same for <code>count</code> points which have been written past the end of the song's own, where there is no
 /// need for memory to gather them in. The parameter may not have a curve in the scene yet.
@@ -299,10 +311,14 @@ Status commit_curve(
   std::size_t element,
   std::size_t param,
   std::size_t count,
-  std::int32_t length);
+  std::int32_t length,
+  std::optional<GameSignal> signal = {});
 
-/// False if it had none
-bool remove_curve(Song& song, std::size_t scene, std::size_t element, std::size_t param);
+/// Has another signal turn the first curve into the second. False if there is no second.
+bool set_curve_signal(Song& song, std::size_t scene, std::size_t element, std::size_t param, GameSignal signal);
+
+/// False if it had none. The first takes the second with it.
+bool remove_curve(Song& song, std::size_t scene, std::size_t element, std::size_t param, bool second = false);
 
 /// Adds a rule after those there are
 Status add_scene_rule(Song& song, const SceneRule& rule);

@@ -140,12 +140,18 @@ Status check_curve(
   std::size_t element,
   std::size_t param,
   std::span<const CurvePoint> points,
-  std::int32_t length)
+  std::int32_t length,
+  std::optional<GameSignal> signal)
 {
   LVL_SOUND_ASSERT(scene < song.scene_count, "no such scene");
+  LVL_SOUND_ASSERT(!signal or *signal < GameSignal::_kN, "no such signal");
   if (Status s = check_driven(song, element, param); !s.ok())
   {
     return s;
+  }
+  if (signal and find_curve(song, scene, element, param) == nullptr)
+  {
+    return Status::error("there is no curve for a signal to turn into another");
   }
   if (length < 1 or length > kMaxTicks)
   {
@@ -169,7 +175,25 @@ Status check_curve(
   return {};
 }
 
-[[nodiscard]] auto order_of(const ParamCurve& c) { return std::tuple{c.scene, c.element, c.param}; }
+[[nodiscard]] ParamCurve make_curve(
+  std::size_t scene,
+  std::size_t element,
+  std::size_t param,
+  std::size_t count,
+  std::int32_t length,
+  std::optional<GameSignal> signal)
+{
+  return {
+    .scene = static_cast<std::uint8_t>(scene),
+    .element = static_cast<std::uint8_t>(element),
+    .param = static_cast<std::uint8_t>(param),
+    .count = static_cast<std::uint32_t>(count),
+    .length = length,
+    .second = signal.has_value(),
+    .signal = signal.value_or(GameSignal::kDaylight)};
+}
+
+[[nodiscard]] auto order_of(const ParamCurve& c) { return std::tuple{c.scene, c.element, c.param, c.second}; }
 
 void pack_curves(Song& song)
 {
@@ -444,7 +468,7 @@ Status add_scene(Song& song, std::string_view name, const std::size_t* like)
     {
       return Status::error("no room for the scene's %zu curves of %zu points", curves, points);
     }
-    // The new scene is the last, and so are its curves
+    // The new scene is the last, and so are its curves. They are in order, so a first one is there before its second.
     for (std::size_t i = 0, n = song.curve_count; i < n; ++i)
     {
       if (ParamCurve c = song.curves[i]; c.scene == *like)
@@ -616,11 +640,12 @@ bool remove_wave(Song& song, std::size_t element, std::size_t param)
   return true;
 }
 
-const ParamCurve* find_curve(const Song& song, std::size_t scene, std::size_t element, std::size_t param)
+const ParamCurve* find_curve(const Song& song, std::size_t scene, std::size_t element, std::size_t param, bool second)
 {
   const auto all = song.all_curves();
-  const auto it = std::ranges::find_if(
-    all, [&](const ParamCurve& c) { return c.scene == scene and c.element == element and c.param == param; });
+  const auto it = std::ranges::find_if(all, [&](const ParamCurve& c) {
+    return c.scene == scene and c.element == element and c.param == param and c.second == second;
+  });
   return it == all.end() ? nullptr : &*it;
 }
 
@@ -651,19 +676,32 @@ float curve_at(const Song& song, const ParamCurve& curve, double tick)
   return a.value + (next->value - a.value) * static_cast<float>((at - a.tick) / (next->tick - a.tick));
 }
 
+float curve_at(const Song& song, const ParamCurve& curve, double tick, const GameSignals& signals)
+{
+  const float from = curve_at(song, curve, tick);
+  const ParamCurve* const second = find_curve(song, curve.scene, curve.element, curve.param, true);
+  if (second == nullptr or curve.second)
+  {
+    return from;
+  }
+  const float part = signals[static_cast<std::size_t>(second->signal)];
+  return from + (curve_at(song, *second, tick) - from) * part;
+}
+
 Status set_curve(
   Song& song,
   std::size_t scene,
   std::size_t element,
   std::size_t param,
   std::span<const CurvePoint> points,
-  std::int32_t length)
+  std::int32_t length,
+  std::optional<GameSignal> signal)
 {
-  if (Status s = check_curve(song, scene, element, param, points, length); !s.ok())
+  if (Status s = check_curve(song, scene, element, param, points, length, signal); !s.ok())
   {
     return s;
   }
-  const ParamCurve* const old = find_curve(song, scene, element, param);
+  const ParamCurve* const old = find_curve(song, scene, element, param, signal.has_value());
   if (old == nullptr and song.curve_count == kMaxCurves)
   {
     return Status::error("a song has at most %zu curves", kMaxCurves);
@@ -672,9 +710,14 @@ Status set_curve(
   {
     return Status::error("the curves of a song have at most %zu points", kMaxCurvePoints);
   }
-  (void)remove_curve(song, scene, element, param);
+  if (old != nullptr)
+  {
+    // And not the second with the first
+    remove_curves(song, [key = order_of(*old)](const ParamCurve& c) { return order_of(c) == key; });
+  }
   std::ranges::copy(points, song.curve_points.begin() + std::ptrdiff_t(song.curve_point_count));
-  return commit_curve(song, scene, element, param, points.size(), length);
+  insert_curve(song, make_curve(scene, element, param, points.size(), length, signal));
+  return {};
 }
 
 Status commit_curve(
@@ -683,37 +726,45 @@ Status commit_curve(
   std::size_t element,
   std::size_t param,
   std::size_t count,
-  std::int32_t length)
+  std::int32_t length,
+  std::optional<GameSignal> signal)
 {
   LVL_SOUND_ASSERT(count <= kMaxCurvePoints - song.curve_point_count, "there was no room for the points");
   const auto points = std::span{song.curve_points}.subspan(song.curve_point_count, count);
-  if (Status s = check_curve(song, scene, element, param, points, length); !s.ok())
+  if (Status s = check_curve(song, scene, element, param, points, length, signal); !s.ok())
   {
     return s;
   }
-  LVL_SOUND_ASSERT(find_curve(song, scene, element, param) == nullptr, "there is a curve already");
+  LVL_SOUND_ASSERT(find_curve(song, scene, element, param, signal.has_value()) == nullptr, "there is a curve already");
   if (song.curve_count == kMaxCurves)
   {
     return Status::error("a song has at most %zu curves", kMaxCurves);
   }
-  insert_curve(
-    song,
-    {.scene = static_cast<std::uint8_t>(scene),
-     .element = static_cast<std::uint8_t>(element),
-     .param = static_cast<std::uint8_t>(param),
-     .count = static_cast<std::uint32_t>(count),
-     .length = length});
+  insert_curve(song, make_curve(scene, element, param, count, length, signal));
   return {};
 }
 
-bool remove_curve(Song& song, std::size_t scene, std::size_t element, std::size_t param)
+bool set_curve_signal(Song& song, std::size_t scene, std::size_t element, std::size_t param, GameSignal signal)
 {
-  if (find_curve(song, scene, element, param) == nullptr)
+  LVL_SOUND_ASSERT(signal < GameSignal::_kN, "no such signal");
+  const ParamCurve* const c = find_curve(song, scene, element, param, true);
+  if (c == nullptr)
   {
     return false;
   }
-  remove_curves(
-    song, [&](const ParamCurve& c) { return c.scene == scene and c.element == element and c.param == param; });
+  song.curves[static_cast<std::size_t>(c - song.curves.data())].signal = signal;
+  return true;
+}
+
+bool remove_curve(Song& song, std::size_t scene, std::size_t element, std::size_t param, bool second)
+{
+  if (find_curve(song, scene, element, param, second) == nullptr)
+  {
+    return false;
+  }
+  remove_curves(song, [&](const ParamCurve& c) {
+    return c.scene == scene and c.element == element and c.param == param and (c.second or !second);
+  });
   return true;
 }
 

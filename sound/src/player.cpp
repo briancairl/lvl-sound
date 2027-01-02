@@ -329,10 +329,11 @@ bool automate(Player& player, std::size_t e, double to, bool may_jump, Params& p
   }
   for (const ParamCurve& c : song.all_curves())
   {
-    if (c.element == e)
+    // A second one is a part of the first
+    if (c.element == e and !c.second)
     {
       any = true;
-      target[c.param] += c.scene == player.scene ? curve_at(song, c, to) : 0.0F;
+      target[c.param] += c.scene == player.scene ? curve_at(song, c, to, player.now) : 0.0F;
     }
   }
   if (!any)
